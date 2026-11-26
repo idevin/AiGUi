@@ -1,0 +1,115 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+Rectangle {
+    id: sidebar
+    signal chatRequested(string cid)
+    signal newChatRequested()
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
+    clip: true
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.smallSpacing
+
+        RowLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            Kirigami.Icon {
+                source: appIconPath
+                implicitWidth: Kirigami.Units.iconSizes.medium
+                implicitHeight: Kirigami.Units.iconSizes.medium
+            }
+            Kirigami.Heading {
+                text: "Ollama Chat"
+                level: 2
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+        }
+
+        QQC2.Button {
+            Layout.fillWidth: true
+            icon.name: "list-add"
+            text: "Новый чат"
+            onClicked: sidebar.newChatRequested()
+        }
+
+        Kirigami.Heading {
+            level: 5
+            text: "История"
+            opacity: 0.6
+            Layout.topMargin: Kirigami.Units.largeSpacing
+        }
+
+        QQC2.ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+
+            ListView {
+                id: chatList
+                model: backend.chats
+                spacing: 2
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                delegate: QQC2.ItemDelegate {
+                    id: del
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    highlighted: modelData.id === backend.currentChatId
+                    opacity: 0
+                    Component.onCompleted: appear.start()
+                    NumberAnimation on opacity { id: appear; running: false; to: 1; duration: Kirigami.Units.longDuration }
+
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            QQC2.Label {
+                                text: del.modelData.title
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                                font.weight: del.highlighted ? Font.DemiBold : Font.Normal
+                            }
+                            QQC2.Label {
+                                text: del.modelData.when
+                                opacity: 0.6
+                                font: Kirigami.Theme.smallFont
+                            }
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "edit-delete"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: "Удалить чат"
+                            opacity: del.hovered || del.highlighted ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: text
+                            onClicked: backend.deleteChat(del.modelData.id)
+                        }
+                    }
+                    onClicked: sidebar.chatRequested(modelData.id)
+                }
+
+                Kirigami.PlaceholderMessage {
+                    anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.gridUnit * 2
+                    visible: chatList.count === 0
+                    text: "Пока пусто"
+                    explanation: "Здесь появятся ваши разговоры"
+                    icon.name: "view-history"
+                }
+            }
+        }
+    }
+}

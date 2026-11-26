@@ -1,0 +1,16 @@
+Package: ollama-kde
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Ilya <ppp0.at@gmail.com>
+Installed-Size: @SIZE@
+Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript
+Recommends: qml6-module-org-kde-desktop, plasma-integration
+Suggests: ollama
+Homepage: https://github.com/idevin/AiGUi
+Description: native KDE chat client for a local Ollama server
+ Qt 6 / QML / Kirigami desktop application to chat with models served by
+ Ollama (http://127.0.0.1:11434): model picker, streaming answers, stop,
+ local chat history, markdown with copyable code blocks, collapsible
+ reasoning for thinking models (qwen3), animations, Russian UI.

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Ollama Chat
+GenericName=Local AI Chat
+GenericName[ru]=Локальный ИИ-чат
+Comment=Chat with local Ollama models
+Comment[ru]=Чат с локальными моделями Ollama
+Exec=ollama-kde %U
+Icon=ollama-kde
+Terminal=false
+Categories=Qt;KDE;Network;Chat;Utility;
+Keywords=ollama;llm;ai;chat;qwen;llama;нейросеть;ии;
+StartupNotify=true
+StartupWMClass=ollama-kde

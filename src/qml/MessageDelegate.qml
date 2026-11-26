@@ -1,0 +1,231 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+Item {
+    id: msg
+    required property int index
+    required property string msgRole
+    required property string msgText
+    required property string thinking
+    required property var segments
+    required property bool streaming
+    required property bool isNew
+    required property string errorText
+    required property string modelName
+    required property string stats
+
+    readonly property bool isUser: msgRole === "user"
+    readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
+
+    width: ListView.view.width
+    implicitHeight: body.implicitHeight
+
+    // появление: fade + slide
+    opacity: isNew ? 0 : 1
+    transform: Translate { id: shift; y: msg.isNew ? Kirigami.Units.gridUnit : 0 }
+    Component.onCompleted: if (isNew) { appear.start(); messagesModel.markSeen(index) }
+    ParallelAnimation {
+        id: appear
+        NumberAnimation { target: msg; property: "opacity"; to: 1; duration: Kirigami.Units.longDuration * 1.3; easing.type: Easing.OutCubic }
+        NumberAnimation { target: shift; property: "y"; to: 0; duration: Kirigami.Units.longDuration * 1.3; easing.type: Easing.OutCubic }
+    }
+
+    Item {
+        id: body
+        x: msg.isUser ? msg.width - width - Kirigami.Units.gridUnit : Kirigami.Units.gridUnit
+        width: msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
+        implicitHeight: msg.isUser ? userBubble.height : assistantCol.implicitHeight
+
+        // ----- пользователь -----
+        Rectangle {
+            id: userBubble
+            visible: msg.isUser
+            width: parent.width
+            height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
+            radius: Kirigami.Units.largeSpacing * 1.5
+            color: Kirigami.Theme.highlightColor
+            TextEdit {
+                id: userText
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.largeSpacing
+                text: msg.isUser ? msg.msgText : ""
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                color: Kirigami.Theme.highlightedTextColor
+                selectionColor: Qt.darker(Kirigami.Theme.highlightColor, 1.4)
+                font: Kirigami.Theme.defaultFont
+            }
+        }
+
+        // ----- ассистент -----
+        ColumnLayout {
+            id: assistantCol
+            visible: !msg.isUser
+            width: parent.width
+            spacing: Kirigami.Units.smallSpacing
+
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Kirigami.Icon {
+                    source: appIconPath
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: Kirigami.Units.iconSizes.small
+                }
+                QQC2.Label {
+                    text: msg.modelName || "ассистент"
+                    font.weight: Font.DemiBold
+                    opacity: 0.75
+                }
+                QQC2.Label {
+                    text: msg.stats
+                    visible: text.length > 0 && !msg.streaming
+                    opacity: 0.5
+                    font: Kirigami.Theme.smallFont
+                }
+            }
+
+            TypingIndicator {
+                visible: msg.streaming && msg.msgText.length === 0 && msg.thinking.length === 0
+                topPadding: Kirigami.Units.largeSpacing
+                bottomPadding: Kirigami.Units.smallSpacing
+            }
+
+            // ----- размышления -----
+            ColumnLayout {
+                id: thinkBox
+                visible: msg.thinking.length > 0
+                Layout.fillWidth: true
+                spacing: 0
+                property bool userSet: false
+                property bool userExpanded: false
+                readonly property bool live: msg.streaming && msg.msgText.length === 0
+                readonly property bool expanded: userSet ? userExpanded : live
+
+                QQC2.AbstractButton {
+                    id: thinkHeader
+                    Layout.fillWidth: true
+                    hoverEnabled: true
+                    onClicked: { thinkBox.userSet = true; thinkBox.userExpanded = !thinkBox.expanded }
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.Icon {
+                            source: "arrow-right"
+                            implicitWidth: Kirigami.Units.iconSizes.small
+                            implicitHeight: Kirigami.Units.iconSizes.small
+                            rotation: thinkBox.expanded ? 90 : 0
+                            Behavior on rotation { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.InOutCubic } }
+                        }
+                        Kirigami.Icon {
+                            source: "lightbulb"
+                            implicitWidth: Kirigami.Units.iconSizes.small
+                            implicitHeight: Kirigami.Units.iconSizes.small
+                            SequentialAnimation on opacity {
+                                running: thinkBox.live
+                                loops: Animation.Infinite
+                                alwaysRunToEnd: true
+                                NumberAnimation { from: 1; to: 0.3; duration: 600 }
+                                NumberAnimation { from: 0.3; to: 1; duration: 600 }
+                            }
+                        }
+                        QQC2.Label {
+                            text: thinkBox.live ? "Размышляет…" : "Размышления"
+                            opacity: thinkHeader.hovered ? 1 : 0.7
+                            font.italic: true
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    clip: true
+                    Layout.preferredHeight: thinkBox.expanded ? thinkText.implicitHeight + Kirigami.Units.smallSpacing * 2 : 0
+                    opacity: thinkBox.expanded ? 1 : 0
+                    Behavior on Layout.preferredHeight { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.InOutCubic } }
+                    Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
+                    Rectangle {
+                        x: Kirigami.Units.smallSpacing * 2
+                        y: Kirigami.Units.smallSpacing
+                        width: 2
+                        height: thinkText.implicitHeight
+                        color: Kirigami.Theme.disabledTextColor
+                        opacity: 0.5
+                    }
+                    TextEdit {
+                        id: thinkText
+                        x: Kirigami.Units.largeSpacing * 2
+                        y: Kirigami.Units.smallSpacing
+                        width: parent.width - x
+                        text: msg.thinking
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: Kirigami.Theme.disabledTextColor
+                        font.italic: true
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    }
+                }
+            }
+
+            // ----- ответ: markdown + блоки кода -----
+            Repeater {
+                model: msg.segments
+                delegate: Item {
+                    id: seg
+                    required property var modelData
+                    readonly property bool isCode: modelData.type === "code"
+                    Layout.fillWidth: true
+                    implicitHeight: isCode ? code.implicitHeight : md.implicitHeight
+                    TextEdit {
+                        id: md
+                        visible: !seg.isCode
+                        width: parent.width
+                        text: seg.isCode ? "" : seg.modelData.text
+                        textFormat: TextEdit.MarkdownText
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        color: Kirigami.Theme.textColor
+                        selectedTextColor: Kirigami.Theme.highlightedTextColor
+                        selectionColor: Kirigami.Theme.highlightColor
+                        font: Kirigami.Theme.defaultFont
+                        onLinkActivated: (link) => Qt.openUrlExternally(link)
+                        HoverHandler { cursorShape: md.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                    }
+                    CodeBlock {
+                        id: code
+                        visible: seg.isCode
+                        width: parent.width
+                        code: seg.isCode ? seg.modelData.text : ""
+                        lang: seg.isCode ? seg.modelData.lang : ""
+                    }
+                }
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: msg.errorText.length > 0
+                type: Kirigami.MessageType.Error
+                text: msg.errorText
+            }
+
+            RowLayout {
+                visible: !msg.streaming && msg.msgText.length > 0
+                spacing: 0
+                QQC2.ToolButton {
+                    id: copyAll
+                    property bool done: false
+                    icon.name: done ? "checkmark" : "edit-copy"
+                    text: done ? "Скопировано" : "Копировать ответ"
+                    display: QQC2.AbstractButton.TextBesideIcon
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    onClicked: { backend.copyText(msg.msgText); done = true; resetTimer.restart() }
+                    Timer { id: resetTimer; interval: 1500; onTriggered: copyAll.done = false }
+                }
+            }
+        }
+    }
+}

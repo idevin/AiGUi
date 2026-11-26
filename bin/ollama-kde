@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher for Ollama Chat (KDE)
+APPDIR="${OLLAMA_KDE_APPDIR:-/usr/share/ollama-kde}"
+exec /usr/bin/python3 "$APPDIR/app.py" "$@"
