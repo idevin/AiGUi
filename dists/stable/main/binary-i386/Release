@@ -1,0 +1,6 @@
+Archive: stable
+Component: main
+Origin: AiGUi
+Label: AiGUi
+Architecture: i386
+Description: AiGUi (ollama-kde) APT repository

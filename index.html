@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>AiGUi APT repository</title>
+<h1>AiGUi (ollama-kde) APT repository</h1>
+<pre>
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://idevin.github.io/AiGUi/KEY.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/aigui.gpg
+echo "deb [signed-by=/etc/apt/keyrings/aigui.gpg] https://idevin.github.io/AiGUi stable main" | sudo tee /etc/apt/sources.list.d/aigui.list
+sudo apt update &amp;&amp; sudo apt install ollama-kde
+</pre>
+<p>Key fingerprint: D00C D93E B2D3 A4AE 036C 9A9D 3B73 AE56 4E18 0DC2</p>
+<p>Source: <a href="https://github.com/idevin/AiGUi">github.com/idevin/AiGUi</a></p>

@@ -1,0 +1,57 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: AiGUi
+Label: AiGUi
+Suite: stable
+Codename: stable
+Date: Thu, 26 Nov 2026 15:22:56 UTC
+Architectures: amd64 arm64 i386
+Components: main
+Description: AiGUi (ollama-kde) APT repository
+MD5Sum:
+ 7743033cd4a121978bea587c066324d0 1132 main/binary-amd64/Packages
+ f13930cf86f1f59adac7859c2e551293 654 main/binary-amd64/Packages.gz
+ 6adf8282781f38c24221582ffb4f8877 126 main/binary-amd64/Release
+ 7743033cd4a121978bea587c066324d0 1132 main/binary-arm64/Packages
+ f13930cf86f1f59adac7859c2e551293 654 main/binary-arm64/Packages.gz
+ d657179694392d8826e979d546d10ab8 126 main/binary-arm64/Release
+ 7743033cd4a121978bea587c066324d0 1132 main/binary-i386/Packages
+ f13930cf86f1f59adac7859c2e551293 654 main/binary-i386/Packages.gz
+ 09225de59abaa7837d1b4603f667b27f 125 main/binary-i386/Release
+SHA1:
+ 4ed2fdc6d3ec775da3c4ac78ba9501cf9f400b84 1132 main/binary-amd64/Packages
+ b88ebbe5cf3a1e8a0cb180e0a179a221e17aef34 654 main/binary-amd64/Packages.gz
+ 07a17c1b59a35a92d06c6b53850ec8e6e499f588 126 main/binary-amd64/Release
+ 4ed2fdc6d3ec775da3c4ac78ba9501cf9f400b84 1132 main/binary-arm64/Packages
+ b88ebbe5cf3a1e8a0cb180e0a179a221e17aef34 654 main/binary-arm64/Packages.gz
+ e14f141a5bea8a61e0fb23ac7d0d19212cdabc95 126 main/binary-arm64/Release
+ 4ed2fdc6d3ec775da3c4ac78ba9501cf9f400b84 1132 main/binary-i386/Packages
+ b88ebbe5cf3a1e8a0cb180e0a179a221e17aef34 654 main/binary-i386/Packages.gz
+ f9e6d318aec3eda96462c834696f647bfc08016b 125 main/binary-i386/Release
+SHA256:
+ 5492c60f65a0b372934ca76c3fc032b8472f62f31b8012ec34333cbe2e7af138 1132 main/binary-amd64/Packages
+ 96d302a552a3df861383759d2717ab5f83a123fa7c09dd12ab9914af87272ded 654 main/binary-amd64/Packages.gz
+ 3a49d1df29b4dd083835aa56ae398c7134d642e079043771112f45b50a9a64a4 126 main/binary-amd64/Release
+ 5492c60f65a0b372934ca76c3fc032b8472f62f31b8012ec34333cbe2e7af138 1132 main/binary-arm64/Packages
+ 96d302a552a3df861383759d2717ab5f83a123fa7c09dd12ab9914af87272ded 654 main/binary-arm64/Packages.gz
+ a6faeea96801f50f7211de3d3f3de860517a180cf0f53eb578485360c58e5d36 126 main/binary-arm64/Release
+ 5492c60f65a0b372934ca76c3fc032b8472f62f31b8012ec34333cbe2e7af138 1132 main/binary-i386/Packages
+ 96d302a552a3df861383759d2717ab5f83a123fa7c09dd12ab9914af87272ded 654 main/binary-i386/Packages.gz
+ 2b426387e2d8df0c6170b631e8bd17eb5e15239a228d30ebc22ac2507d8f44b0 125 main/binary-i386/Release
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEuOUX9z2MGYzbPX5I6EPGeYH/KcIFAmsITtAACgkQ6EPGeYH/
+KcKkQw/+IQlRSGnhLzByrlPAs9CmL5YQ1O0L/x54ZWA7VQd75al3rty0RlqpZKk2
+u9bvwb+4StvHMGezEQqi9oImE8jBKg2zl3bfeArSONl3x0LFEJd/DSvbEFlzsGDt
+AfC8018IQ8sSCXP2ne0w00/PDAwpa2I/1yO5hKOxJatW8s3XOfuZTcboVmBAqkDJ
+/1EYfz9c8tcwQdaOaBgefwwuR7NUrkG/jAgYVbRpfr9fme+zIxpwCjUvkLYq/L5K
+j7skCiTDemLZwMgo1eY1fHTKDH6CPdNr1+bza+8cBA1JNF7op4SpKCHpn4pvO1G0
+XrcJmWeOgFb34BDs07V8v/29JBI704ufg9Lw2hWib5Urbi6fjWt/QhuVSUVH33mZ
+dzG2zt4TiyS18BKL8Bsv/vuYhIY4pranazsvss0Ux9bVy7jW95UaLEP3YVFtVVe9
+gu78glTm5iMbD/AvJP4Vo5yDIrXlmPHAfAgxWLGUmS+4XbUTI8VwuNHrEkPmlNwg
+lZu4erOBF0AJyzdsnZ9YlLroLYXFFBeVeIeqqDiKcYjTFPzh1dXdj79Kqs9v6f2/
+5gsUeVAtwB4o/pafI/VpLLFsgT/bAR8iDrpgm8ngK+5YCthz4lzzjj//JEWJ50sn
+ovg05zjl/gugeMX37xYteNAcNp1TUP53wg3M3lUlilkEq+9NWac=
+=IRWh
+-----END PGP SIGNATURE-----

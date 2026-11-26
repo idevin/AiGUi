@@ -1,0 +1,6 @@
+Archive: stable
+Component: main
+Origin: AiGUi
+Label: AiGUi
+Architecture: amd64
+Description: AiGUi (ollama-kde) APT repository
