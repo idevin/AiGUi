@@ -50,6 +50,6 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: backend
-        function onErrorOccurred(msg) { root.showPassiveNotification("Ошибка: " + msg, "long") }
+        function onErrorOccurred(msg) { root.showPassiveNotification(qsTr("Error: %1").arg(msg), "long") }
     }
 }

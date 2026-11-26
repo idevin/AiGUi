@@ -39,8 +39,8 @@ RowLayout {
         }
     }
     QQC2.Label {
-        text: backend.status === "online" ? ("Ollama " + backend.version + (backend.busy ? " · генерирует…" : " · онлайн"))
-            : backend.status === "offline" ? "Ollama офлайн" : "Проверка…"
+        text: backend.status === "online" ? ("Ollama " + backend.version + (backend.busy ? qsTr(" · generating…") : qsTr(" · online")))
+            : backend.status === "offline" ? qsTr("Ollama offline") : qsTr("Checking…")
         opacity: 0.8
     }
 }

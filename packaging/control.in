@@ -5,12 +5,19 @@ Priority: optional
 Architecture: all
 Maintainer: Ilya <ppp0.at@gmail.com>
 Installed-Size: @SIZE@
-Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript
-Recommends: qml6-module-org-kde-desktop, plasma-integration
-Suggests: ollama
+Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, python3-numpy, python3-scipy, ffmpeg, qml6-module-qtquick-dialogs
+Recommends: qml6-module-org-kde-desktop, plasma-integration, python3-librosa
+Suggests: ollama, audacity, whisper.cpp-tools
 Homepage: https://github.com/idevin/AiGUi
 Description: native KDE chat client for a local Ollama server
  Qt 6 / QML / Kirigami desktop application to chat with models served by
  Ollama (http://127.0.0.1:11434): model picker, streaming answers, stop,
  local chat history, markdown with copyable code blocks, collapsible
- reasoning for thinking models (qwen3), animations, Russian UI.
+ reasoning for thinking models (qwen3), animations.
+ .
+ Audio files can be attached and analysed locally (loudness, true peak,
+ clipping, dynamics, noise floor, silence, spectrum, tempo, key, optional
+ speech transcription); the report is given to the model as context. The
+ model can propose a processing chain that, after the user
+ confirms it, is applied locally to a new file and opened in Audacity 4
+ for review.

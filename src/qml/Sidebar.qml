@@ -37,13 +37,13 @@ Rectangle {
         QQC2.Button {
             Layout.fillWidth: true
             icon.name: "list-add"
-            text: "Новый чат"
+            text: qsTr("New chat")
             onClicked: sidebar.newChatRequested()
         }
 
         Kirigami.Heading {
             level: 5
-            text: "История"
+            text: qsTr("History")
             opacity: 0.6
             Layout.topMargin: Kirigami.Units.largeSpacing
         }
@@ -90,7 +90,7 @@ Rectangle {
                         QQC2.ToolButton {
                             icon.name: "edit-delete"
                             display: QQC2.AbstractButton.IconOnly
-                            text: "Удалить чат"
+                            text: qsTr("Delete chat")
                             opacity: del.hovered || del.highlighted ? 1 : 0
                             Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
                             QQC2.ToolTip.visible: hovered
@@ -105,8 +105,8 @@ Rectangle {
                     anchors.centerIn: parent
                     width: parent.width - Kirigami.Units.gridUnit * 2
                     visible: chatList.count === 0
-                    text: "Пока пусто"
-                    explanation: "Здесь появятся ваши разговоры"
+                    text: qsTr("Nothing here yet")
+                    explanation: qsTr("Your conversations will appear here")
                     icon.name: "view-history"
                 }
             }

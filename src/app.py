@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Ollama Chat — нативный KDE (Qt 6 / QML / Kirigami) клиент для локальной Ollama."""
+"""Ollama Chat: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
 import json
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject,
-                            QTimer, QUrl, Property, Signal, Slot)
+                            QTimer, QTranslator, QUrl, Property, Signal, Slot)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audacity_bridge as aud  # noqa: E402
+import audio_analysis as aa  # noqa: E402
+import dsp_executor as dsp  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -17,17 +23,98 @@ APP_ID = "ollama-kde"
 APP_NAME = "Ollama Chat"
 HERE = Path(__file__).resolve().parent
 ICON = next((p for p in (HERE / "ollama-kde.svg", HERE.parent / "data" / "ollama-kde.svg") if p.exists()), HERE / "ollama-kde.svg")
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 OLLAMA = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
+I18N = next((p for p in (HERE / "i18n", HERE.parent / "i18n") if p.is_dir()), HERE / "i18n")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / APP_ID
 CHATS = DATA / "chats"
 SETTINGS = DATA / "settings.json"
+
+SYSTEM_AUDIO = (
+    "You are an audio assistant inside the Ollama Chat desktop app (KDE). Reply in the user's language, briefly "
+    "and to the point. You cannot hear audio: rely only on the local analysis JSON reports the user attaches "
+    "(BS.1770 loudness in LUFS, true peak, clipping, RMS, dynamics, noise floor, silence, spectrum, tempo, key, "
+    "transcribed speech). Never invent values that are not in the report; if an estimate is unreliable (e.g. low "
+    "key confidence), say so. References: streaming -14 LUFS / true peak -1 dBTP, podcast -16 LUFS, "
+    "broadcast EBU R128 -23 LUFS.")
+SYSTEM_TOOLS = (
+    "You have audacity_* tools for proposing an audio processing chain. Call them ONLY when the user asks to "
+    "process, open or export audio. Calls are not executed immediately: the app shows the user a plan made of all "
+    "your calls in order, and the user clicks \"Run\". The plan is then applied locally (ffmpeg / scipy) to a new "
+    "file; the source is never overwritten. The result is opened in Audacity 4 for review. So call the whole chain "
+    "at once, in order: audacity_import_file (the absolute file path from the report), audacity_select_all, then "
+    "the effects, and audacity_export if needed (next to the source file, with a _processed suffix — never the "
+    "original path). Choose parameters from the analysis report and briefly explain your choice in text. If no "
+    "tools are needed, just answer.")
+# Keywords that enable the Audacity tools for a message (English plus Russian word stems).
+TOOL_HINT = re.compile(r"audacity|process|normali[sz]|noise|compress|equali[sz]|\beq\b|fade|export|loud|lufs|"
+                       r"limit|silence|pause|filter|bass|treble|master|"
+                       r"аудасити|обработ|нормализ|шум|компресс|эквалайз|фейд|затух|нараст|экспорт|громк|лимит|"
+                       r"паузы|тишин|фильтр|бас|мастер", re.I)
+TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.S)
+JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.S)
+
+
+def parse_fallback_tools(text):
+    """If the model wrote tool calls as text instead of using tools, extract them. -> (steps, cleaned text)."""
+    calls, cleaned = [], text
+
+    def collect(obj):
+        if isinstance(obj, list):
+            for o in obj:
+                collect(o)
+        elif isinstance(obj, dict):
+            if "tool_calls" in obj:
+                collect(obj["tool_calls"])
+            elif "steps" in obj and isinstance(obj["steps"], list):
+                collect(obj["steps"])
+            elif "function" in obj and isinstance(obj["function"], dict):
+                collect(obj["function"])
+            else:
+                name = obj.get("name") or obj.get("tool") or obj.get("action")
+                args = obj.get("arguments", obj.get("args", obj.get("parameters", {})))
+                if name:
+                    calls.append((name, args))
+    for rx in (TOOL_BLOCK, JSON_FENCE):
+        for m in rx.finditer(text):
+            try:
+                before = len(calls)
+                collect(json.loads(m.group(1)))
+                if len(calls) > before:
+                    cleaned = cleaned.replace(m.group(0), "")
+            except Exception:
+                continue
+    steps = [st for st in (aud.normalize_step(n, a) for n, a in calls) if st]
+    return steps, (cleaned.strip() if steps else text)
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def format_when(ts):
+    """English date label (day Mon HH:MM), independent of the process locale."""
+    t = time.localtime(ts)
+    return f"{t.tm_mday:02d} {_MONTHS[t.tm_mon - 1]} {t.tm_hour:02d}:{t.tm_min:02d}"
+
+
+class Worker(QObject):
+    """Signals from background threads (analysis, Audacity); delivered to the GUI thread as queued events."""
+    progress = Signal(str, float, str)
+    analysisDone = Signal(str, object)
+    analysisFailed = Signal(str, str)
+    stepUpdate = Signal(str, int, str, str)
+    planDone = Signal(str, str)
+    planOutput = Signal(str, str)  # uid, output path
+    audStatus = Signal(str, str)
+    audResult = Signal(bool, str)
+
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
 
 
 def split_segments(text):
-    """Разбить markdown на текстовые куски и блоки кода."""
+    """Split markdown into text chunks and code blocks."""
     segs, pos = [], 0
     for m in FENCE.finditer(text):
         before = text[pos:m.start()]
@@ -42,7 +129,7 @@ def split_segments(text):
 
 
 def split_think(content):
-    """Отделить <think>…</think> (если модель пишет его прямо в content)."""
+    """Separate <think>...</think> when the model writes it straight into content."""
     if "<think>" not in content:
         return "", content
     pre, _, rest = content.partition("<think>")
@@ -54,7 +141,7 @@ def split_think(content):
 
 class MessagesModel(QAbstractListModel):
     ROLES = ["msgRole", "msgText", "thinking", "segments", "streaming",
-             "isNew", "errorText", "modelName", "stats"]
+             "isNew", "errorText", "modelName", "stats", "kind", "card", "plan", "uid"]
     BASE = 0x0100 + 1
 
     def __init__(self, parent=None):
@@ -77,6 +164,10 @@ class MessagesModel(QAbstractListModel):
         it = self.items[index.row()]
         if name == "segments":
             return it.get("segments") or []
+        if name in ("card", "plan"):
+            return it.get(name) or {}
+        if name == "kind":
+            return it.get("kind") or "text"
         if name in ("streaming", "isNew"):
             return bool(it.get(name, False))
         return it.get(name, "") or ""
@@ -99,6 +190,21 @@ class MessagesModel(QAbstractListModel):
         idx = self.index(len(self.items) - 1, 0)
         self.dataChanged.emit(idx, idx)
 
+    def row_of(self, uid):
+        for i, it in enumerate(self.items):
+            if it.get("uid") == uid:
+                return i
+        return -1
+
+    def update_uid(self, uid, **fields):
+        i = self.row_of(uid)
+        if i < 0:
+            return False
+        self.items[i].update(fields)
+        idx = self.index(i, 0)
+        self.dataChanged.emit(idx, idx)
+        return True
+
     @Slot(int)
     def markSeen(self, row):
         if 0 <= row < len(self.items):
@@ -115,8 +221,13 @@ class Backend(QObject):
     chatsChanged = Signal()
     currentChatIdChanged = Signal()
     errorOccurred = Signal(str)
-    streamUpdated = Signal(str)       # дельта текста ответа (для тестов)
-    replyFinished = Signal(str, str)  # (ответ, ошибка)
+    streamUpdated = Signal(str)       # reply text delta (for tests)
+    replyFinished = Signal(str, str)  # (answer, error)
+    audacityChanged = Signal()
+    transcribeChanged = Signal()
+    planRunningChanged = Signal()
+    analysisFinished = Signal(str, str)  # (uid, error), for tests
+    planFinished = Signal(str, str)      # (uid, outcome), for tests
 
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
@@ -130,6 +241,22 @@ class Backend(QObject):
         self._reply, self._aborted = None, False
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._body, self._t0 = None, 0.0
+        self._tool_calls = []
+        self._transcribe = False
+        self._aud_status, self._aud_info = "off", ""
+        self._plan_running = False
+        self._aud_checking = False
+        self.pipe = aud.AudacityPipe()
+        self.worker = Worker(self)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.analysisDone.connect(self._on_analysis_done)
+        self.worker.analysisFailed.connect(self._on_analysis_failed)
+        self.worker.stepUpdate.connect(self._on_step)
+        self.worker.planDone.connect(self._on_plan_done)
+        self.worker.planOutput.connect(self._on_plan_output)
+        self.worker.audStatus.connect(self._on_aud_status)
+        self._plan_output = {}
+        self.worker.audResult.connect(lambda ok, t: self.errorOccurred.emit(t) if not ok else None)
         CHATS.mkdir(parents=True, exist_ok=True)
         self._load_settings()
         self._load_index()
@@ -142,6 +269,11 @@ class Backend(QObject):
         self.status_timer.timeout.connect(self.checkStatus)
         self.status_timer.start()
         QTimer.singleShot(0, self.checkStatus)
+        self.aud_timer = QTimer(self)
+        self.aud_timer.setInterval(3000)
+        self.aud_timer.timeout.connect(self.checkAudacity)
+        self.aud_timer.start()
+        QTimer.singleShot(200, self.checkAudacity)
 
     # ---------- properties ----------
     def _get_models(self): return self._models
@@ -175,6 +307,33 @@ class Backend(QObject):
             self._save_settings()
     thinkEnabled = Property(bool, _get_think, _set_think, notify=thinkEnabledChanged)
 
+    def _get_tr(self): return self._transcribe
+    def _set_tr(self, v):
+        if bool(v) != self._transcribe:
+            self._transcribe = bool(v)
+            self.transcribeChanged.emit()
+            self._save_settings()
+    transcribeEnabled = Property(bool, _get_tr, _set_tr, notify=transcribeChanged)
+
+    def _get_wr(self): return bool(aa.whisper_status()["ready"])
+    whisperReady = Property(bool, _get_wr, notify=transcribeChanged)
+
+    def _get_as(self): return self._aud_status
+    audacityStatus = Property(str, _get_as, notify=audacityChanged)
+
+    def _get_ai(self): return self._aud_info
+    audacityInfo = Property(str, _get_ai, notify=audacityChanged)
+
+    def _get_avail(self): return bool(dsp.find_audacity4())
+    audacityAvailable = Property(bool, _get_avail, notify=audacityChanged)
+
+    def _get_backend(self):
+        return (os.environ.get("OLLAMA_KDE_AUDACITY_BACKEND") or "dsp").strip().lower() or "dsp"
+    audacityBackend = Property(str, _get_backend, notify=audacityChanged)
+
+    def _get_pr(self): return self._plan_running
+    planRunning = Property(bool, _get_pr, notify=planRunningChanged)
+
     def _get_chats(self): return self._chats
     chats = Property("QVariantList", _get_chats, notify=chatsChanged)
 
@@ -197,13 +356,15 @@ class Backend(QObject):
             s = json.loads(SETTINGS.read_text())
             self._current_model = s.get("model", "")
             self._think = bool(s.get("think", True))
+            self._transcribe = bool(s.get("transcribe", False))
         except Exception:
             pass
 
     def _save_settings(self):
         try:
             DATA.mkdir(parents=True, exist_ok=True)
-            SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think}))
+            SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think,
+                                               "transcribe": self._transcribe}))
         except Exception:
             pass
 
@@ -212,9 +373,9 @@ class Backend(QObject):
         for f in CHATS.glob("*.json"):
             try:
                 c = json.loads(f.read_text())
-                chats.append({"id": c["id"], "title": c.get("title") or "Без названия",
+                chats.append({"id": c["id"], "title": c.get("title") or "Untitled",
                               "updated": c.get("updated", 0),
-                              "when": time.strftime("%d.%m %H:%M", time.localtime(c.get("updated", 0)))})
+                              "when": format_when(c.get("updated", 0))})
             except Exception:
                 continue
         chats.sort(key=lambda c: c["updated"], reverse=True)
@@ -224,14 +385,22 @@ class Backend(QObject):
     def _persist(self):
         if not self._chat:
             return
-        msgs = [{"role": m["msgRole"], "content": m.get("msgText", ""),
+        msgs = []
+        for m in self.msgs.items:
+            if m.get("streaming"):
+                continue
+            d = {"role": m["msgRole"], "content": m.get("msgText", ""),
                  "thinking": m.get("thinking", ""), "error": m.get("errorText", ""),
                  "model": m.get("modelName", ""), "stats": m.get("stats", "")}
-                for m in self.msgs.items if not m.get("streaming")]
+            for k in ("kind", "card", "plan", "uid"):
+                if m.get(k):
+                    d[k] = m[k]
+            msgs.append(d)
         self._chat["messages"] = msgs
         self._chat["updated"] = time.time()
         if not self._chat.get("title"):
-            first = next((m["content"] for m in msgs if m["role"] == "user"), "")
+            first = next((m["content"] for m in msgs if m["role"] == "user" and m["content"]), "") or \
+                next(("🎵 " + m["card"].get("file", "") for m in msgs if m.get("kind") == "audio"), "")
             t = " ".join(first.split())
             self._chat["title"] = (t[:48] + "…") if len(t) > 48 else t
         path = CHATS / f"{self._chat['id']}.json"
@@ -288,27 +457,67 @@ class Backend(QObject):
         if self._busy or not text:
             return
         if not self._current_model:
-            self.errorOccurred.emit("Модель не выбрана — Ollama недоступна?")
+            self.errorOccurred.emit("No model selected. Is Ollama running?")
             return
         if not self._chat:
             self._chat = {"id": time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6],
                           "title": "", "created": time.time(), "messages": []}
             self.currentChatIdChanged.emit()
+        self._ensure_chat()
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
-        history = [{"role": m["msgRole"], "content": m["msgText"]} for m in self.msgs.items
-                   if m["msgRole"] in ("user", "assistant") and m.get("msgText") and not m.get("errorText")]
+        history, has_audio = self._history()
+        use_tools = has_audio or bool(TOOL_HINT.search(text))
+        system = SYSTEM_AUDIO if has_audio else ""
+        if use_tools:
+            system = (system + "\n\n" + SYSTEM_TOOLS).strip()
+        if system:
+            history.insert(0, {"role": "system", "content": system})
         self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
-                          "streaming": True, "isNew": True, "modelName": self._current_model})
+                          "streaming": True, "isNew": True, "modelName": self._current_model,
+                          "uid": uuid.uuid4().hex[:10]})
         self._persist()
         body = {"model": self._current_model, "messages": history, "stream": True,
                 "think": self._think}
+        if use_tools:
+            body["tools"] = aud.ollama_tools()
         self._start(body)
+
+    def _ensure_chat(self):
+        if not self._chat:
+            self._chat = {"id": time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6],
+                          "title": "", "created": time.time(), "messages": []}
+            self.currentChatIdChanged.emit()
+
+    def _history(self):
+        hist, has_audio = [], False
+        for m in self.msgs.items:
+            kind = m.get("kind") or "text"
+            if kind == "audio":
+                c = m.get("card") or {}
+                if c.get("state") == "done" and c.get("report"):
+                    has_audio = True
+                    hist.append({"role": "user", "content":
+                                 f"[Attached audio file \"{c.get('file')}\", path: {c.get('path')}]\n"
+                                 f"Local analysis report (JSON):\n{aa.compact_report(c['report'])}"})
+                continue
+            if m["msgRole"] not in ("user", "assistant") or m.get("errorText"):
+                continue
+            content = m.get("msgText") or ""
+            plan = m.get("plan") or {}
+            if plan.get("steps"):
+                st = {"proposed": "proposed, waiting for confirmation", "done": "executed", "failed": "failed",
+                      "rejected": "rejected by the user", "running": "running"}.get(plan.get("state"), "")
+                content = (content + f"\n\n[Audacity plan: {st}]\n" + aud.plan_summary(plan)).strip()
+            if content:
+                hist.append({"role": m["msgRole"], "content": content})
+        return hist, has_audio
 
     def _start(self, body):
         self._body = body
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._aborted, self._t0 = False, time.time()
         self._stats = ""
+        self._tool_calls = []
         req = QNetworkRequest(QUrl(OLLAMA + "/api/chat"))
         req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
         r = self.nam.post(req, QByteArray(json.dumps(body).encode()))
@@ -334,6 +543,9 @@ class Backend(QObject):
             if o.get("error"):
                 self._err = str(o["error"])
             m = o.get("message") or {}
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                self._tool_calls.append((fn.get("name", ""), fn.get("arguments", {})))
             c, t = m.get("content", ""), m.get("thinking", "")
             self._content += c
             self._thinking += t
@@ -341,7 +553,7 @@ class Backend(QObject):
             if o.get("done"):
                 n, d = o.get("eval_count", 0), o.get("eval_duration", 0)
                 if n and d:
-                    self._stats = f"{n} ток. · {n / (d / 1e9):.1f} ток/с"
+                    self._stats = f"{n} tokens · {n / (d / 1e9):.1f} tok/s"
         return delta
 
     def _on_ready(self):
@@ -378,16 +590,30 @@ class Backend(QObject):
             err = self._err or r.errorString()
         self._reply = None
         r.deleteLater()
-        # модель без поддержки thinking — повторить без параметра think
+        # model without thinking support: retry without the think parameter
         if err and "think" in err.lower() and "think" in (self._body or {}):
             body = dict(self._body)
             body.pop("think", None)
             self._start(body)
             return
+        if err and "tools" in err.lower() and "tools" in (self._body or {}):
+            body = dict(self._body)
+            body.pop("tools", None)
+            self._start(body)
+            return
         self.render_timer.stop()
         ans = self._render()
+        steps = [st for st in (aud.normalize_step(n, a) for n, a in self._tool_calls) if st]
+        if not steps and not self._aborted:
+            steps, cleaned = parse_fallback_tools(ans)
+            if steps:
+                ans = cleaned
+                self.msgs.update_last(msgText=ans, segments=split_segments(ans))
+        if steps:
+            self.msgs.update_last(plan={"state": "proposed", "steps": steps,
+                                        "via": "tools" if self._tool_calls else "text"})
         if self._aborted:
-            self._stats = (self._stats + " · " if self._stats else "") + "остановлено"
+            self._stats = (self._stats + " · " if self._stats else "") + "stopped"
         self.msgs.update_last(streaming=False, errorText=err, stats=self._stats)
         self._set_waiting(False)
         self._set_busy(False)
@@ -418,7 +644,7 @@ class Backend(QObject):
         try:
             c = json.loads((CHATS / f"{cid}.json").read_text())
         except Exception as e:
-            self.errorOccurred.emit(f"Не удалось открыть чат: {e}")
+            self.errorOccurred.emit(f"Could not open the chat: {e}")
             return
         items = []
         for m in c.get("messages", []):
@@ -426,7 +652,14 @@ class Backend(QObject):
                           "thinking": m.get("thinking", ""), "errorText": m.get("error", ""),
                           "modelName": m.get("model", ""), "stats": m.get("stats", ""),
                           "segments": split_segments(m.get("content", "")) if m.get("role") == "assistant" else [],
-                          "streaming": False, "isNew": False})
+                          "streaming": False, "isNew": False,
+                          "kind": m.get("kind", "text"), "card": m.get("card") or {},
+                          "plan": m.get("plan") or {}, "uid": m.get("uid", "")})
+            it = items[-1]
+            if it["card"].get("state") == "analyzing":
+                it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
+            if it["plan"].get("state") == "running":
+                it["plan"] = dict(it["plan"], state="failed")
         self._chat = c
         self.msgs.reset(items)
         self.currentChatIdChanged.emit()
@@ -445,9 +678,287 @@ class Backend(QObject):
     def copyText(self, text):
         QGuiApplication.clipboard().setText(text)
 
+    # ---------- audio: attachment and analysis ----------
+    @Slot(str, result=bool)
+    def attachAudio(self, url):
+        path = QUrl(url).toLocalFile() if "://" in url else os.path.expanduser(url)
+        if not path or not os.path.isfile(path):
+            self.errorOccurred.emit(f"File not found: {url}")
+            return False
+        if not path.lower().endswith(aa.AUDIO_EXTS):
+            self.errorOccurred.emit("Supported audio files: wav, flac, mp3, ogg, m4a ...")
+            return False
+        self._ensure_chat()
+        uid = uuid.uuid4().hex[:10]
+        card = {"file": os.path.basename(path), "path": path, "state": "analyzing", "progress": 0.0,
+                "stage": "Queued", "report": {}, "waveform": [], "spectrogram": "", "error": "",
+                "size_mb": round(os.path.getsize(path) / 1e6, 2)}
+        self.msgs.append({"msgRole": "user", "kind": "audio", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True})
+        self._persist()
+        self._run_analysis(uid, path, self._transcribe)
+        return True
+
+    def _run_analysis(self, uid, path, asr):
+        chat_id = self._chat["id"] if self._chat else ""
+        w = self.worker
+
+        def job():
+            try:
+                res = aa.analyze(path, lambda f, st: w.progress.emit(uid, float(f), st), transcribe_speech=asr)
+                res["chat_id"] = chat_id
+                w.analysisDone.emit(uid, res)
+            except Exception as e:
+                w.analysisFailed.emit(uid, str(e) or e.__class__.__name__)
+        threading.Thread(target=job, daemon=True, name=f"analyze-{uid}").start()
+
+    def _card(self, uid):
+        i = self.msgs.row_of(uid)
+        return (i, dict(self.msgs.items[i].get("card") or {})) if i >= 0 else (-1, None)
+
+    def _on_progress(self, uid, frac, stage):
+        i, c = self._card(uid)
+        if c is not None:
+            c.update(progress=frac, stage=stage)
+            self.msgs.update_uid(uid, card=c)
+
+    def _on_analysis_done(self, uid, res):
+        i, c = self._card(uid)
+        fields = {"state": "done", "progress": 1.0, "stage": "Done", "report": res["report"],
+                  "waveform": res["waveform"], "spectrogram": res["spectrogram"], "error": ""}
+        if c is not None:
+            c.update(fields)
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+        else:
+            self._patch_saved(res.get("chat_id"), uid, fields)
+        self.analysisFinished.emit(uid, "")
+
+    def _on_analysis_failed(self, uid, err):
+        i, c = self._card(uid)
+        if c is not None:
+            c.update(state="error", error=err, stage="Error")
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+        self.analysisFinished.emit(uid, err)
+
+    def _patch_saved(self, chat_id, uid, fields):
+        try:
+            f = CHATS / f"{chat_id}.json"
+            c = json.loads(f.read_text())
+            for m in c.get("messages", []):
+                if m.get("uid") == uid:
+                    m.setdefault("card", {}).update(fields)
+            f.write_text(json.dumps(c, ensure_ascii=False, indent=1))
+        except Exception:
+            pass
+
+    @Slot(str)
+    def reanalyze(self, uid):
+        i, c = self._card(uid)
+        if c is None or c.get("state") == "analyzing":
+            return
+        c.update(state="analyzing", progress=0.0, stage="Queued", error="")
+        self.msgs.update_uid(uid, card=c)
+        self._run_analysis(uid, c["path"], self._transcribe)
+
+    @Slot(str)
+    def copyReport(self, uid):
+        i, c = self._card(uid)
+        if c and c.get("report"):
+            self.copyText(json.dumps(c["report"], ensure_ascii=False, indent=1))
+
+    # ---------- Audacity 4 / local DSP plans ----------
+    def _plan_source(self, plan):
+        for st in plan.get("steps") or []:
+            if st.get("tool") == "audacity_import_file":
+                p = (st.get("args") or {}).get("path")
+                if p:
+                    return p
+        for m in reversed(self.msgs.items):
+            if m.get("kind") == "audio":
+                p = (m.get("card") or {}).get("path")
+                if p:
+                    return p
+        return None
+
+    @Slot()
+    def checkAudacity(self):
+        if self._aud_checking or self._plan_running:
+            return
+        if self.audacityBackend == "pipe":
+            self._check_audacity_pipe()
+            return
+        st, info = dsp.audacity4_info()
+        self._on_aud_status(st, info)
+
+    def _check_audacity_pipe(self):
+        """Experimental Audacity 3.x mod-script-pipe backend (off by default)."""
+        self._aud_checking = True
+        w, pipe = self.worker, self.pipe
+
+        def job():
+            try:
+                if pipe.alive():
+                    w.audStatus.emit("running", "mod-script-pipe connected (experimental Audacity 3 backend)")
+                elif aud.AudacityPipe.pipes_exist():
+                    w.audStatus.emit("off", "pipes exist but Audacity 3 does not respond")
+                else:
+                    exe = aud.find_audacity()
+                    major = aud.system_audacity_major()
+                    if not exe:
+                        hint = "Audacity 3 is not installed (experimental pipe backend)"
+                    elif exe.endswith("audacity") and major and major >= 4:
+                        hint = "Pipe backend needs Audacity 3.x; the default backend targets Audacity 4"
+                    elif aud.script_pipe_enabled() is False:
+                        hint = "Enable mod-script-pipe: Edit > Preferences > Modules"
+                    else:
+                        hint = "Audacity 3 is not running"
+                    w.audStatus.emit("off", hint)
+            except Exception as e:
+                w.audStatus.emit("off", str(e))
+        threading.Thread(target=job, daemon=True).start()
+
+    def _on_aud_status(self, st, info):
+        self._aud_checking = False
+        if (st, info) != (self._aud_status, self._aud_info):
+            self._aud_status, self._aud_info = st, info
+            self.audacityChanged.emit()
+
+    @Slot()
+    def launchAudacity(self):
+        try:
+            if self.audacityBackend == "pipe":
+                exe = aud.launch_audacity()
+            else:
+                exe = dsp.launch_audacity4()
+            self._aud_info = f"starting {os.path.basename(exe)}..."
+            self.audacityChanged.emit()
+        except Exception as e:
+            self.errorOccurred.emit(str(e))
+
+    @Slot(str)
+    def openInAudacity(self, uid):
+        i, c = self._card(uid)
+        if not c or not c.get("path"):
+            return
+        try:
+            dsp.launch_audacity4([c["path"]])
+        except Exception as e:
+            self.errorOccurred.emit(str(e))
+
+    @Slot(str)
+    def openPlanOutput(self, uid):
+        i = self.msgs.row_of(uid)
+        if i < 0:
+            return
+        path = (self.msgs.items[i].get("plan") or {}).get("output")
+        if not path:
+            return
+        try:
+            dsp.launch_audacity4([path])
+        except Exception as e:
+            self.errorOccurred.emit(str(e))
+
+    def _set_plan_running(self, v):
+        if v != self._plan_running:
+            self._plan_running = v
+            self.planRunningChanged.emit()
+
+    @Slot(str)
+    def executePlan(self, uid):
+        """Execute a plan. Only called when the user clicks Run."""
+        i = self.msgs.row_of(uid)
+        if i < 0 or self._plan_running:
+            return
+        plan = json.loads(json.dumps(self.msgs.items[i].get("plan") or {}))
+        if plan.get("state") not in ("proposed", "failed") or not plan.get("steps"):
+            return
+        for st in plan["steps"]:
+            st["state"], st["result"] = "pending", ""
+        plan["state"] = "running"
+        plan.pop("output", None)
+        self.msgs.update_uid(uid, plan=plan)
+        self._set_plan_running(True)
+        pipe, w = self.pipe, self.worker
+        steps = plan["steps"]
+        source = self._plan_source(plan)
+        use_pipe = self.audacityBackend == "pipe"
+
+        def job():
+            if use_pipe:
+                final = "done"
+                for k, st in enumerate(steps):
+                    if not st.get("commands"):
+                        w.stepUpdate.emit(uid, k, "error", st.get("result") or "invalid parameters")
+                        final = "failed"
+                        break
+                    w.stepUpdate.emit(uid, k, "running", "")
+                    out, ok = [], True
+                    try:
+                        for cmd in st["commands"]:
+                            cok, txt = pipe.command(cmd, timeout=600)
+                            last = [ln for ln in txt.splitlines() if ln.strip()]
+                            out.append(last[-1] if last else "")
+                            if not cok:
+                                ok = False
+                                out = [" ".join(last[-3:])]
+                                break
+                    except Exception as e:
+                        ok, out = False, [str(e)]
+                    w.stepUpdate.emit(uid, k, "ok" if ok else "error", "; ".join(o for o in out if o)[:300])
+                    if not ok:
+                        final = "failed"
+                        for j in range(k + 1, len(steps)):
+                            w.stepUpdate.emit(uid, j, "skipped", "skipped")
+                        break
+                w.planDone.emit(uid, final)
+                return
+            res = dsp.execute_plan(steps, source=source, on_step=lambda k, s, r: w.stepUpdate.emit(uid, k, s, r),
+                                   open_in_audacity=True)
+            w.planOutput.emit(uid, res.get("output") or "")
+            w.planDone.emit(uid, "done" if res["ok"] else "failed")
+
+        threading.Thread(target=job, daemon=True, name=f"plan-{uid}").start()
+
+    def _on_step(self, uid, k, state, result):
+        i = self.msgs.row_of(uid)
+        if i < 0:
+            return
+        plan = json.loads(json.dumps(self.msgs.items[i].get("plan") or {}))
+        if 0 <= k < len(plan.get("steps", [])):
+            plan["steps"][k]["state"], plan["steps"][k]["result"] = state, result
+            self.msgs.update_uid(uid, plan=plan)
+
+    def _on_plan_output(self, uid, output):
+        self._plan_output[uid] = output
+
+    def _on_plan_done(self, uid, final):
+        i = self.msgs.row_of(uid)
+        if i >= 0:
+            plan = json.loads(json.dumps(self.msgs.items[i].get("plan") or {}))
+            plan["state"] = final
+            out = self._plan_output.pop(uid, "") or plan.get("output") or ""
+            if out:
+                plan["output"] = out
+            self.msgs.update_uid(uid, plan=plan)
+            self._persist()
+        self._set_plan_running(False)
+        self.planFinished.emit(uid, final)
+
+    @Slot(str)
+    def rejectPlan(self, uid):
+        i = self.msgs.row_of(uid)
+        if i < 0 or self._plan_running:
+            return
+        plan = dict(self.msgs.items[i].get("plan") or {})
+        plan["state"] = "rejected"
+        self.msgs.update_uid(uid, plan=plan)
+        self._persist()
+
 
 def run_backend_test(prompt):
-    """Скриптовый тест: стримит короткий ответ qwen3:8b в stdout."""
+    """Scripted test: stream a short qwen3:8b answer to stdout."""
     import tempfile
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     global DATA, CHATS, SETTINGS
@@ -475,10 +986,198 @@ def run_backend_test(prompt):
     return 0 if res.get("ans") and not res.get("err") and len(chunks) > 1 else 1
 
 
+def _arg(name, default=None):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if len(sys.argv) > i + 1 and not sys.argv[i + 1].startswith("--"):
+            return sys.argv[i + 1]
+        return default
+    return None
+
+
+def run_audio_test(path=None, ask=False):
+    """Analysis test: generated file (tone+noise+silence+clicks+clipping) -> report; optionally ask the model for a plan."""
+    import tempfile
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    global DATA, CHATS, SETTINGS
+    DATA = Path(tempfile.mkdtemp(prefix="ollama-kde-test-"))
+    CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
+    if not path:
+        path = aa.make_test_file(str(DATA / "test-tone.wav"))
+    app = QGuiApplication(sys.argv[:1])
+    msgs = MessagesModel()
+    b = Backend(msgs)
+    b._current_model = os.environ.get("TEST_MODEL", "qwen3:8b")
+    b._think = False
+    res, fails = {}, []
+
+    def analysed(uid, err):
+        c = msgs.items[msgs.row_of(uid)]["card"]
+        res["card"] = c
+        if err:
+            fails.append("analysis: " + err)
+            app.quit()
+            return
+        print(json.dumps(c["report"], ensure_ascii=False, indent=1))
+        print(f"[test] waveform={len(c['waveform'])} spectrogram={c['spectrogram']}")
+        if ask:
+            b.send(os.environ.get("TEST_PROMPT", "Process this file in Audacity for streaming: normalize loudness "
+                                  "to -14 LUFS, remove rumble below 80 Hz, add a 2 second fade out and export it."))
+        else:
+            app.quit()
+
+    def answered(ans, err):
+        res["ans"], res["err"] = ans, err
+        plan = msgs.items[-1].get("plan") or {}
+        res["plan"] = plan
+        print("\n[test] answer:", ans[:800])
+        print("[test] plan via:", plan.get("via"), "steps:")
+        for st in plan.get("steps", []):
+            print("   -", st["label"], "|", " && ".join(st["commands"]), "|", st["state"], st["result"])
+        app.quit()
+    b.analysisFinished.connect(analysed)
+    b.replyFinished.connect(answered)
+    b.progress_log = []
+    b.worker.progress.connect(lambda u, f, st: print(f"[{f * 100:5.1f}%] {st}", flush=True))
+    QTimer.singleShot(0, lambda: b.attachAudio(path))
+    QTimer.singleShot(600000, app.quit)
+    app.exec()
+    rep = (res.get("card") or {}).get("report") or {}
+    if "librosa" in (rep.get("rhythm_key") or {}):
+        fails.append("librosa exception leaked into the report")
+    bpm = (rep.get("rhythm_key") or {}).get("bpm")
+    try:
+        if bpm is None or not (110 <= float(bpm) <= 130):
+            fails.append(f"bpm {bpm} (expected about 120)")
+    except (TypeError, ValueError):
+        fails.append(f"bpm {bpm}")
+    peaks = rep.get("peaks") or {}
+    if not (peaks.get("clipping") or (peaks.get("clipping_events") or 0) > 0):
+        fails.append(f"clipping not detected: {peaks}")
+    sil = rep.get("silence") or {}
+    leading = sil.get("leading_s") or 0
+    regions = sil.get("regions") or []
+    has_lead = leading >= 0.7 or (regions and regions[0] and regions[0][0] == 0 and regions[0][1] >= 0.7)
+    if not has_lead:
+        fails.append(f"leading silence not detected: {sil}")
+    ok = bool(rep.get("loudness", {}).get("integrated_lufs") is not None) and not fails
+    if ask:
+        steps = (res.get("plan") or {}).get("steps") or []
+        if not steps:
+            fails.append("model produced no processing plan")
+            ok = False
+        if res.get("err"):
+            fails.append("model error: " + str(res.get("err")))
+            ok = False
+        print("[test] plan steps:", len(steps), "via", (res.get("plan") or {}).get("via"))
+    print(f"[test] result={'OK' if ok else 'FAIL'} {fails}")
+    return 0 if ok else 1
+
+
+def run_audacity_test():
+    """Real Audacity roundtrip over mod-script-pipe: import, effects, export, verify the file."""
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix="ollama-kde-aud-"))
+    src = aa.make_test_file(str(d / "aud-test.wav"))
+    out = d / "aud-test_processed.wav"
+    p = aud.AudacityPipe()
+    if not p.connect():
+        print("[test] Audacity not connected:", "pipes exist" if p.pipes_exist() else "no pipes")
+        return 2
+    plan = [("audacity_import_file", {"path": src}), ("audacity_select_all", {}),
+            ("audacity_high_pass", {"frequency_hz": 80}), ("audacity_normalize", {"peak_db": -1}),
+            ("audacity_compressor", {"threshold_db": -20, "ratio": 3}), ("audacity_limiter", {"ceiling_db": -1}),
+            ("audacity_loudness_normalize", {"lufs": -14}), ("audacity_bass_treble", {"bass_db": 2, "treble_db": 1}),
+            ("audacity_eq_curve", {"points": [{"hz": 200, "db": -2}, {"hz": 3000, "db": 1.5}]}),
+            ("audacity_amplify", {"gain_db": -1}), ("audacity_truncate_silence", {"threshold_db": -45}),
+            ("audacity_fade_in", {"seconds": 0.5}), ("audacity_fade_out", {"seconds": 1}),
+            ("audacity_select_all", {}), ("audacity_export", {"path": str(out)})]
+    bad = 0
+    for name, args in plan:
+        st = aud.normalize_step(name, args)
+        for cmd in st["commands"]:
+            t0 = time.time()
+            try:
+                ok, txt = p.command(cmd, timeout=120)
+            except Exception as e:
+                ok, txt = False, str(e)
+            last = [ln for ln in txt.splitlines() if ln.strip()]
+            print(f"[{'OK ' if ok else 'ERR'}] {time.time() - t0:5.2f}s {cmd[:90]}  ->  {' | '.join(last[-2:])[:160]}")
+            bad += 0 if ok else 1
+    ok, txt = p.command("GetInfo: Type=Tracks")
+    print("[test] tracks:", " ".join(txt.split())[:200])
+    p.command("SelectTracks: Track=0 TrackCount=1000 Mode=Set")
+    p.command("RemoveTracks:")
+    p.close()
+    exists = out.exists() and out.stat().st_size > 1000
+    if exists:
+        rep = aa.analyze(str(out))["report"]
+        print(f"[test] exported {out} ({out.stat().st_size} B): LUFS={rep['loudness']['integrated_lufs']} "
+              f"TP={rep['peaks']['true_peak_dbtp']} dur={rep['format'].get('duration_s')}")
+    print(f"[test] errors={bad} exported={exists}")
+    return 0 if bad == 0 and exists else 1
+
+
+def run_dsp_test():
+    """Local processing-plan executor (no Audacity required)."""
+    return dsp.run_self_test(open_in_audacity=False)
+
+
+def run_qml_test():
+    """Load the QML UI offscreen and grab a frame."""
+    import tempfile
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
+        os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuickControls2 import QQuickStyle
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationName(APP_ID)
+    QQuickStyle.setStyle(os.environ["QT_QUICK_CONTROLS_STYLE"])
+    engine = QQmlApplicationEngine()
+    msgs = MessagesModel(app)
+    backend = Backend(msgs, app)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("messagesModel", msgs)
+    ctx.setContextProperty("appIconPath", QUrl.fromLocalFile(str(ICON)))
+    engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
+    result = {"ok": False, "err": "QML did not load"}
+
+    def go():
+        if not engine.rootObjects():
+            app.quit()
+            return
+        win = engine.rootObjects()[0]
+        img = win.grabWindow()
+        grab = Path(tempfile.gettempdir()) / "ollama-kde-qml-test.png"
+        saved = bool(img.save(str(grab)))
+        result["ok"] = saved and img.width() > 0 and img.height() > 0
+        result["err"] = "" if result["ok"] else "grab failed"
+        print(f"[test] qml root={type(win).__name__} grab={saved} "
+              f"{img.width()}x{img.height()} {grab}", flush=True)
+        app.quit()
+
+    QTimer.singleShot(1500, go)
+    QTimer.singleShot(8000, app.quit)
+    app.exec()
+    if not result["ok"]:
+        print("[test] QML smoke test failed:", result["err"])
+    return 0 if result["ok"] else 1
+
+
 def main():
+    if "--test-audio" in sys.argv:
+        sys.exit(run_audio_test(_arg("--test-audio"), ask="--ask" in sys.argv))
+    if "--test-dsp" in sys.argv:
+        sys.exit(run_dsp_test())
+    if "--test-qml" in sys.argv:
+        sys.exit(run_qml_test())
+    if "--test-audacity" in sys.argv:
+        sys.exit(run_audacity_test())
     if "--test-backend" in sys.argv:
         i = sys.argv.index("--test-backend")
-        prompt = sys.argv[i + 1] if len(sys.argv) > i + 1 else "Ответь одним коротким предложением: что такое Ollama?"
+        prompt = sys.argv[i + 1] if len(sys.argv) > i + 1 else "Answer in one short sentence: what is Ollama?"
         sys.exit(run_backend_test(prompt))
 
     if "--version" in sys.argv:
@@ -497,6 +1196,13 @@ def main():
     app.setApplicationDisplayName(APP_NAME)
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(QIcon.fromTheme(APP_ID, QIcon(str(ICON))))
+    # The UI ships in English only. Translations (i18n/ollama-kde_<lang>.qm) are not
+    # selected automatically; OLLAMA_KDE_LANG=<lang> loads one for testing a translation.
+    lang = os.environ.get("OLLAMA_KDE_LANG", "").strip()
+    if lang and lang != "en":
+        translator = QTranslator(app)
+        if translator.load(str(I18N / f"{APP_ID}_{lang}.qm")):
+            app.installTranslator(translator)
     if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
         QQuickStyle.setStyle("org.kde.desktop")
 
@@ -510,15 +1216,22 @@ def main():
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
     if not engine.rootObjects():
         sys.exit(1)
+    attach = _arg("--attach")
+    if attach:
+        QTimer.singleShot(300, lambda: backend.attachAudio(attach))
     if "--prompt" in sys.argv:
         i = sys.argv.index("--prompt")
         if len(sys.argv) > i + 1:
             first = sys.argv[i + 1]
 
+            def analyzing():
+                return any((m.get("card") or {}).get("state") == "analyzing" for m in msgs.items) or \
+                    (attach and not any(m.get("kind") == "audio" for m in msgs.items))
+
             def try_send(n=0):
-                if backend.currentModel and backend.status == "online":
+                if backend.currentModel and backend.status == "online" and not analyzing():
                     backend.send(first)
-                elif n < 40:
+                elif n < 1200:
                     QTimer.singleShot(250, lambda: try_send(n + 1))
             QTimer.singleShot(300, try_send)
     if grab:
@@ -532,8 +1245,8 @@ def main():
         if os.environ.get("GRAB_QUIT"):
             QTimer.singleShot(delay + 800, app.quit)
     ret = app.exec()
-    # Чаты сохраняются синхронно; пропускаем разрушение QML-движка при выходе,
-    # чтобы не ловить ложные TypeError от биндингов на уже удалённый backend.
+    # Chats are saved synchronously; skip QML engine teardown on exit to avoid
+    # spurious TypeErrors from bindings to an already deleted backend.
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(ret)

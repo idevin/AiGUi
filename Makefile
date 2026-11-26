@@ -3,14 +3,21 @@ DESTDIR ?=
 APPDIR = $(PREFIX)/share/ollama-kde
 VERSION = $(shell sed -n 's/^VERSION = "\(.*\)"/\1/p' src/app.py)
 
-.PHONY: all install uninstall run test deb clean
+LUPDATE ?= $(firstword $(wildcard /usr/lib/qt6/bin/lupdate) lupdate)
+LRELEASE ?= $(firstword $(wildcard /usr/lib/qt6/bin/lrelease) lrelease)
+# Languages with a translation file i18n/ollama-kde_<lang>.ts (none shipped yet; English is the source).
+LANGS ?= $(patsubst i18n/ollama-kde_%.ts,%,$(wildcard i18n/ollama-kde_*.ts))
+
+.PHONY: all install uninstall run test test-audio test-dsp test-qml test-audacity ts qm deb clean
 
 all:
 	@echo "Nothing to build (pure Python + QML). Use: make install | make deb | make run"
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py $(DESTDIR)$(APPDIR)/app.py
+	install -m 0644 src/app.py src/audio_analysis.py src/audacity_bridge.py src/dsp_executor.py $(DESTDIR)$(APPDIR)/
+	install -d $(DESTDIR)$(APPDIR)/i18n
+	for f in i18n/*.qm; do [ -e "$$f" ] && install -m 0644 "$$f" $(DESTDIR)$(APPDIR)/i18n/ || true; done
 	install -m 0644 src/qml/*.qml $(DESTDIR)$(APPDIR)/qml/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
 	install -D -m 0755 bin/ollama-kde $(DESTDIR)$(PREFIX)/bin/ollama-kde
@@ -30,6 +37,26 @@ run:
 
 test:
 	python3 src/app.py --test-backend
+
+test-audio:
+	python3 src/app.py --test-audio
+
+test-dsp:
+	python3 src/app.py --test-dsp
+
+test-qml:
+	QT_QPA_PLATFORM=offscreen python3 src/app.py --test-qml
+
+test-audacity:
+	python3 src/app.py --test-audacity
+
+# Translations: `make ts` refreshes the template i18n/ollama-kde.ts (and any
+# i18n/ollama-kde_<lang>.ts) from the QML/Python sources; `make qm` compiles .qm files.
+ts:
+	$(LUPDATE) src/qml/*.qml src/*.py -ts i18n/ollama-kde.ts $(foreach l,$(LANGS),i18n/ollama-kde_$(l).ts)
+
+qm:
+	for l in $(LANGS); do $(LRELEASE) i18n/ollama-kde_$$l.ts -qm i18n/ollama-kde_$$l.qm; done
 
 deb:
 	sh packaging/build-deb.sh

@@ -26,14 +26,14 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             QQC2.Label {
-                text: cb.lang.length > 0 ? cb.lang : "код"
+                text: cb.lang.length > 0 ? cb.lang : qsTr("code")
                 font: Kirigami.Theme.smallFont
                 opacity: 0.7
                 Layout.fillWidth: true
             }
             QQC2.ToolButton {
                 icon.name: cb.copied ? "checkmark" : "edit-copy"
-                text: cb.copied ? "Скопировано" : "Копировать"
+                text: cb.copied ? qsTr("Copied") : qsTr("Copy")
                 font: Kirigami.Theme.smallFont
                 display: QQC2.AbstractButton.TextBesideIcon
                 onClicked: { backend.copyText(cb.code); cb.copied = true; t.restart() }

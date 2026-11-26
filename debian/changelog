@@ -1,3 +1,26 @@
+ollama-kde (0.2.0-0ppa1~noble1) noble; urgency=medium
+
+  * Attach audio files to a chat (drag and drop, file dialog) with an
+    animated waveform and spectrogram preview.
+  * Local audio analysis: ffprobe metadata, BS.1770 integrated loudness and
+    loudness range, true/sample peak, clipping, RMS, crest factor, dynamic
+    range, noise floor, silence regions, spectral balance, tempo and key
+    (built-in estimator, librosa when it works), optional speech
+    transcription (whisper.cpp).
+  * The JSON analysis report is passed to the model as chat context.
+  * Processing plans: the model proposes a whitelist of edits through Ollama
+    tool calling (with a text fallback). After the user clicks Run, the plan
+    is applied locally with ffmpeg/scipy to a new file (the source is never
+    overwritten) and the result is opened in Audacity 4 for review.
+  * Toolbar indicator for whether Audacity 4 is running. An experimental
+    Audacity 3.x mod-script-pipe backend remains available but is off by
+    default.
+  * User interface is in English; qsTr()-based translation infrastructure
+    (i18n/, make ts / make qm) is kept for later, with no locale auto-switch
+    and no extra language packs shipped.
+
+ -- Ilya <ppp0.at@gmail.com>  Thu, 26 Nov 2026 23:45:00 +0700
+
 ollama-kde (0.1.0-0ppa1~noble1) noble; urgency=medium
 
   * Initial release.

@@ -2,13 +2,12 @@
 Type=Application
 Name=Ollama Chat
 GenericName=Local AI Chat
-GenericName[ru]=Локальный ИИ-чат
-Comment=Chat with local Ollama models
-Comment[ru]=Чат с локальными моделями Ollama
+Comment=Chat with local Ollama models, analyse audio and prepare edits for Audacity 4
 Exec=ollama-kde %U
 Icon=ollama-kde
 Terminal=false
-Categories=Qt;KDE;Network;Chat;Utility;
-Keywords=ollama;llm;ai;chat;qwen;llama;нейросеть;ии;
+Categories=Qt;KDE;Network;Chat;Utility;AudioVideo;Audio;
+MimeType=audio/x-wav;audio/wav;audio/flac;audio/mpeg;audio/ogg;audio/mp4;audio/x-m4a;
+Keywords=ollama;llm;ai;chat;qwen;llama;audio;loudness;lufs;audacity;
 StartupNotify=true
 StartupWMClass=ollama-kde

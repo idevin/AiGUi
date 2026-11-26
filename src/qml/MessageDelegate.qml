@@ -15,14 +15,19 @@ Item {
     required property string errorText
     required property string modelName
     required property string stats
+    required property string kind
+    required property var card
+    required property var plan
+    required property string uid
 
     readonly property bool isUser: msgRole === "user"
+    readonly property bool isAudio: kind === "audio"
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
     implicitHeight: body.implicitHeight
 
-    // появление: fade + slide
+    // appearance: fade + slide
     opacity: isNew ? 0 : 1
     transform: Translate { id: shift; y: msg.isNew ? Kirigami.Units.gridUnit : 0 }
     Component.onCompleted: if (isNew) { appear.start(); messagesModel.markSeen(index) }
@@ -35,13 +40,23 @@ Item {
     Item {
         id: body
         x: msg.isUser ? msg.width - width - Kirigami.Units.gridUnit : Kirigami.Units.gridUnit
-        width: msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
-        implicitHeight: msg.isUser ? userBubble.height : assistantCol.implicitHeight
+        width: msg.isAudio ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
+             : msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
+        implicitHeight: msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0) : msg.isUser ? userBubble.height : assistantCol.implicitHeight
 
-        // ----- пользователь -----
+        // ----- attached audio file -----
+        Loader {
+            id: audioCard
+            active: msg.isAudio
+            visible: active
+            width: parent.width
+            sourceComponent: AudioCard { info: msg.card; uid: msg.uid }
+        }
+
+        // ----- user -----
         Rectangle {
             id: userBubble
-            visible: msg.isUser
+            visible: msg.isUser && !msg.isAudio
             width: parent.width
             height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5
@@ -60,7 +75,7 @@ Item {
             }
         }
 
-        // ----- ассистент -----
+        // ----- assistant -----
         ColumnLayout {
             id: assistantCol
             visible: !msg.isUser
@@ -75,7 +90,7 @@ Item {
                     implicitHeight: Kirigami.Units.iconSizes.small
                 }
                 QQC2.Label {
-                    text: msg.modelName || "ассистент"
+                    text: msg.modelName || qsTr("assistant")
                     font.weight: Font.DemiBold
                     opacity: 0.75
                 }
@@ -93,7 +108,7 @@ Item {
                 bottomPadding: Kirigami.Units.smallSpacing
             }
 
-            // ----- размышления -----
+            // ----- thinking -----
             ColumnLayout {
                 id: thinkBox
                 visible: msg.thinking.length > 0
@@ -131,7 +146,7 @@ Item {
                             }
                         }
                         QQC2.Label {
-                            text: thinkBox.live ? "Размышляет…" : "Размышления"
+                            text: thinkBox.live ? qsTr("Thinking…") : qsTr("Thoughts")
                             opacity: thinkHeader.hovered ? 1 : 0.7
                             font.italic: true
                             Layout.fillWidth: true
@@ -169,7 +184,7 @@ Item {
                 }
             }
 
-            // ----- ответ: markdown + блоки кода -----
+            // ----- answer: markdown + code blocks -----
             Repeater {
                 model: msg.segments
                 delegate: Item {
@@ -204,6 +219,14 @@ Item {
                 }
             }
 
+            PlanCard {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: (msg.plan.steps || []).length > 0
+                plan: msg.plan
+                uid: msg.uid
+            }
+
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 visible: msg.errorText.length > 0
@@ -218,7 +241,7 @@ Item {
                     id: copyAll
                     property bool done: false
                     icon.name: done ? "checkmark" : "edit-copy"
-                    text: done ? "Скопировано" : "Копировать ответ"
+                    text: done ? qsTr("Copied") : qsTr("Copy answer")
                     display: QQC2.AbstractButton.TextBesideIcon
                     font: Kirigami.Theme.smallFont
                     opacity: 0.7
