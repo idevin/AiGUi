@@ -10,6 +10,10 @@ Kirigami.ApplicationWindow {
     height: Kirigami.Units.gridUnit * 42
     minimumWidth: Kirigami.Units.gridUnit * 32
     minimumHeight: Kirigami.Units.gridUnit * 24
+    // The app is dark-only; this pins the window background to the (forced dark) theme.
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    Kirigami.Theme.inherit: false
+    color: Kirigami.Theme.backgroundColor
 
     property bool sidebarOpen: width > Kirigami.Units.gridUnit * 40
 
@@ -18,6 +22,9 @@ Kirigami.ApplicationWindow {
         id: page
         padding: 0
         globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
+        Kirigami.Theme.colorSet: Kirigami.Theme.Window
+        Kirigami.Theme.inherit: true
+        background: Rectangle { color: Kirigami.Theme.backgroundColor }
 
         RowLayout {
             anchors.fill: parent

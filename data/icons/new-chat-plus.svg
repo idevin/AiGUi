@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Anime-style tapered plus: white katana strokes, cyan glow on the left, pink on the right. No sparkles. -->
+  <defs>
+    <linearGradient id="core" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#e8ecf4"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.85"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <!-- Horizontal and vertical katana blades (pointed tips, wider at the hub). -->
+    <path id="hblade" d="M4,32 L18,28.2 L46,28.2 L60,32 L46,35.8 L18,35.8 Z"/>
+    <path id="vblade" d="M32,4 L35.8,18 L35.8,46 L32,60 L28.2,46 L28.2,18 Z"/>
+  </defs>
+
+  <!-- Soft outer glow, slightly stronger on the coloured edges -->
+  <g opacity="0.9" filter="url(#softGlow)">
+    <use href="#hblade" fill="#3ce7f0" transform="translate(-1.1,0)"/>
+    <use href="#vblade" fill="#3ce7f0" transform="translate(-1.1,0)"/>
+    <use href="#hblade" fill="#ff6eb6" transform="translate(1.1,0)"/>
+    <use href="#vblade" fill="#ff6eb6" transform="translate(1.1,0)"/>
+  </g>
+
+  <!-- Crisp coloured edge strokes (readable at 16–24 px) -->
+  <g>
+    <path d="M4,32 L18,28.2 L32,28.2 L32,24 L28.2,18 L32,4" stroke="#3ce7f0" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" opacity="0.95"/>
+    <path d="M32,4 L35.8,18 L32,24 L32,28.2 L46,28.2 L60,32" stroke="#3ce7f0" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round" opacity="0.55"/>
+    <path d="M60,32 L46,35.8 L32,35.8 L32,40 L35.8,46 L32,60" stroke="#ff6eb6" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" opacity="0.95"/>
+    <path d="M32,60 L28.2,46 L32,40 L32,35.8 L18,35.8 L4,32" stroke="#ff6eb6" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round" opacity="0.55"/>
+  </g>
+
+  <!-- White core -->
+  <use href="#hblade" fill="url(#core)"/>
+  <use href="#vblade" fill="url(#core)"/>
+
+  <!-- Central facet / blade ridge -->
+  <path d="M32,8 L33.1,18 L33.1,46 L32,56 L30.9,46 L30.9,18 Z" fill="url(#ridge)" opacity="0.7"/>
+  <path d="M8,32 L18,30.9 L46,30.9 L56,32 L46,33.1 L18,33.1 Z" fill="#ffffff" opacity="0.35"/>
+</svg>

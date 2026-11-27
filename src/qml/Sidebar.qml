@@ -32,20 +32,15 @@ Rectangle {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
-        }
-
-        QQC2.Button {
-            Layout.fillWidth: true
-            icon.name: "list-add"
-            text: qsTr("New chat")
-            onClicked: sidebar.newChatRequested()
+            NewChatButton {
+                onClicked: sidebar.newChatRequested()
+            }
         }
 
         Kirigami.Heading {
             level: 5
             text: qsTr("History")
             opacity: 0.6
-            Layout.topMargin: Kirigami.Units.largeSpacing
         }
 
         QQC2.ScrollView {

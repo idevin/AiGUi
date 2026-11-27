@@ -3,16 +3,17 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// Audacity 4 running / not running. Click to start it. Processing itself is local.
+// Audacity 3.x (mod-script-pipe) connection status; click to start Audacity 3 and wait for the pipe.
 QQC2.ToolButton {
     id: ind
-    readonly property bool running: backend.audacityStatus === "running"
-    readonly property color dot: running ? Kirigami.Theme.positiveTextColor
+    readonly property bool connected: backend.audacityStatus === "connected"
+    readonly property color dot: connected ? Kirigami.Theme.positiveTextColor
+                                : backend.audacityStatus === "starting" ? Kirigami.Theme.neutralTextColor
                                 : Kirigami.Theme.disabledTextColor
     QQC2.ToolTip.visible: hovered
-    QQC2.ToolTip.text: running ? qsTr("Audacity 4 is running")
-                               : qsTr("Audacity 4 is not running. Click to start it.")
-    onClicked: if (!running) backend.launchAudacity()
+    QQC2.ToolTip.text: connected ? qsTr("Audacity 3: %1").arg(backend.audacityInfo)
+                                 : qsTr("Audacity 3: %1. Click to start it.").arg(backend.audacityInfo)
+    onClicked: if (!connected) backend.launchAudacity()
     contentItem: RowLayout {
         spacing: Kirigami.Units.smallSpacing
         Rectangle {
@@ -22,7 +23,7 @@ QQC2.ToolButton {
             color: ind.dot
             Behavior on color { ColorAnimation { duration: Kirigami.Units.longDuration } }
             SequentialAnimation on opacity {
-                running: backend.planRunning
+                running: backend.planRunning || backend.audacityStatus === "starting"
                 loops: Animation.Infinite
                 alwaysRunToEnd: true
                 NumberAnimation { from: 1; to: 0.3; duration: 400 }
@@ -30,7 +31,7 @@ QQC2.ToolButton {
             }
         }
         QQC2.Label {
-            text: ind.running ? qsTr("Audacity 4") : qsTr("Audacity 4 off")
+            text: ind.connected ? qsTr("Audacity 3") : qsTr("Audacity 3 off")
             opacity: 0.8
         }
     }

@@ -234,12 +234,12 @@ Rectangle {
             spacing: 0
             QQC2.ToolButton {
                 icon.name: "audacity"
-                text: qsTr("Open in Audacity 4")
+                text: qsTr("Open in Audacity 3")
                 enabled: backend.audacityAvailable
                 display: QQC2.AbstractButton.TextBesideIcon
                 font: Kirigami.Theme.smallFont
                 QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: enabled ? qsTr("Open this file in Audacity 4") : backend.audacityInfo
+                QQC2.ToolTip.text: enabled ? qsTr("Open this file in Audacity 3") : backend.audacityInfo
                 onClicked: backend.openInAudacity(card.uid)
             }
             QQC2.ToolButton {

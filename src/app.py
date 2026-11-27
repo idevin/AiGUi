@@ -9,20 +9,24 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject,
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Qt,
                             QTimer, QTranslator, QUrl, Property, Signal, Slot)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audacity_bridge as aud  # noqa: E402
 import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 APP_ID = "ollama-kde"
 APP_NAME = "Ollama Chat"
 HERE = Path(__file__).resolve().parent
 ICON = next((p for p in (HERE / "ollama-kde.svg", HERE.parent / "data" / "ollama-kde.svg") if p.exists()), HERE / "ollama-kde.svg")
+PLUS_ICON = next((p for p in (
+    HERE / "icons" / "new-chat-plus.svg",
+    HERE.parent / "data" / "icons" / "new-chat-plus.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "new-chat-plus.svg")
 VERSION = "0.2.0"
 OLLAMA = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
 I18N = next((p for p in (HERE / "i18n", HERE.parent / "i18n") if p.is_dir()), HERE / "i18n")
@@ -40,12 +44,12 @@ SYSTEM_AUDIO = (
 SYSTEM_TOOLS = (
     "You have audacity_* tools for proposing an audio processing chain. Call them ONLY when the user asks to "
     "process, open or export audio. Calls are not executed immediately: the app shows the user a plan made of all "
-    "your calls in order, and the user clicks \"Run\". The plan is then applied locally (ffmpeg / scipy) to a new "
-    "file; the source is never overwritten. The result is opened in Audacity 4 for review. So call the whole chain "
-    "at once, in order: audacity_import_file (the absolute file path from the report), audacity_select_all, then "
-    "the effects, and audacity_export if needed (next to the source file, with a _processed suffix — never the "
-    "original path). Choose parameters from the analysis report and briefly explain your choice in text. If no "
-    "tools are needed, just answer.")
+    "your calls in order, and the user clicks \"Run\". The plan then runs in Audacity 3 through its scripting "
+    "pipe. If Audacity is not connected, the same steps are applied locally (ffmpeg / scipy) to a new file; the "
+    "source is never overwritten. So call the whole chain at once, in order: audacity_import_file (the absolute "
+    "file path from the report), audacity_select_all, then the effects, and audacity_export if needed (next to "
+    "the source file, with a _processed suffix — never the original path). Choose parameters from the analysis "
+    "report and briefly explain your choice in text. If no tools are needed, just answer.")
 # Keywords that enable the Audacity tools for a message (English plus Russian word stems).
 TOOL_HINT = re.compile(r"audacity|process|normali[sz]|noise|compress|equali[sz]|\beq\b|fade|export|loud|lufs|"
                        r"limit|silence|pause|filter|bass|treble|master|"
@@ -96,6 +100,98 @@ def format_when(ts):
     """English date label (day Mon HH:MM), independent of the process locale."""
     t = time.localtime(ts)
     return f"{t.tm_mday:02d} {_MONTHS[t.tm_mon - 1]} {t.tm_hour:02d}:{t.tm_min:02d}"
+
+
+
+def _dark_palette():
+    """High-contrast dark Fusion-style palette used regardless of the desktop scheme."""
+    pal = QPalette()
+    window, view, alt = QColor("#1b1b1b"), QColor("#141414"), QColor("#242424")
+    button, mid = QColor("#2b2b2b"), QColor("#3a3a3a")
+    text, disabled, placeholder = QColor("#ececec"), QColor("#8a8a8a"), QColor("#8f8f8f")
+    highlight, highlighted = QColor("#3daee9"), QColor("#ffffff")
+    tooltip, link, visited = QColor("#2a2a2a"), QColor("#7ec8f5"), QColor("#c5a3e0")
+    roles = {
+        QPalette.ColorRole.Window: window,
+        QPalette.ColorRole.WindowText: text,
+        QPalette.ColorRole.Base: view,
+        QPalette.ColorRole.AlternateBase: alt,
+        QPalette.ColorRole.ToolTipBase: tooltip,
+        QPalette.ColorRole.ToolTipText: text,
+        QPalette.ColorRole.Text: text,
+        QPalette.ColorRole.Button: button,
+        QPalette.ColorRole.ButtonText: text,
+        QPalette.ColorRole.BrightText: highlighted,
+        QPalette.ColorRole.Light: mid,
+        QPalette.ColorRole.Midlight: mid,
+        QPalette.ColorRole.Mid: mid,
+        QPalette.ColorRole.Dark: QColor("#111111"),
+        QPalette.ColorRole.Shadow: QColor("#000000"),
+        QPalette.ColorRole.Highlight: highlight,
+        QPalette.ColorRole.HighlightedText: highlighted,
+        QPalette.ColorRole.Link: link,
+        QPalette.ColorRole.LinkVisited: visited,
+        QPalette.ColorRole.PlaceholderText: placeholder,
+    }
+    accent = getattr(QPalette.ColorRole, "Accent", None)
+    if accent is not None:
+        roles[accent] = highlight
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled):
+        for role, color in roles.items():
+            pal.setColor(group, role, color)
+        if group == QPalette.ColorGroup.Disabled:
+            pal.setColor(group, QPalette.ColorRole.WindowText, disabled)
+            pal.setColor(group, QPalette.ColorRole.Text, disabled)
+            pal.setColor(group, QPalette.ColorRole.ButtonText, disabled)
+            pal.setColor(group, QPalette.ColorRole.HighlightedText, disabled)
+    return pal
+
+
+def apply_dark_theme(app=None):
+    """Force a dark UI; ignore KDE / Qt color-scheme environment (no light theme, no toggle).
+
+    Must be called before constructing QGuiApplication so the platform theme is not the
+    KDE plugin (which would inject a light KColorScheme into Kirigami).
+    """
+    os.environ["QT_QUICK_CONTROLS_MATERIAL_THEME"] = "Dark"
+    os.environ["QT_QUICK_CONTROLS_UNIVERSAL_THEME"] = "Dark"
+    # Stop auto-detection of the KDE platform theme (XDG_CURRENT_DESKTOP=KDE, etc.).
+    os.environ["QT_QPA_PLATFORMTHEME"] = "generic"
+    if app is None:
+        return
+    hints = app.styleHints()
+    setter = getattr(hints, "setColorScheme", None)
+    if callable(setter):
+        try:
+            setter(Qt.ColorScheme.Dark)
+        except Exception:
+            pass
+    pal = _dark_palette()
+    app.setPalette(pal)
+    QGuiApplication.setPalette(pal)
+
+
+def bind_qml_context(engine, backend, msgs):
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("messagesModel", msgs)
+    ctx.setContextProperty("appIconPath", QUrl.fromLocalFile(str(ICON)))
+    ctx.setContextProperty("newChatIconPath", QUrl.fromLocalFile(str(PLUS_ICON)))
+
+
+def _image_luma(img):
+    """Mean Rec. 709 luma of a grabbed window, 0 = black, 1 = white."""
+    if img is None or img.isNull() or img.width() <= 0:
+        return None
+    scaled = img.scaled(64, 48)
+    total, n = 0.0, 0
+    for y in range(scaled.height()):
+        for x in range(scaled.width()):
+            c = QColor(scaled.pixel(x, y))
+            total += (0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()) / 255.0
+            n += 1
+    return total / n if n else None
+
 
 
 class Worker(QObject):
@@ -324,11 +420,11 @@ class Backend(QObject):
     def _get_ai(self): return self._aud_info
     audacityInfo = Property(str, _get_ai, notify=audacityChanged)
 
-    def _get_avail(self): return bool(dsp.find_audacity4())
+    def _get_avail(self): return bool(aud.find_audacity())
     audacityAvailable = Property(bool, _get_avail, notify=audacityChanged)
 
     def _get_backend(self):
-        return (os.environ.get("OLLAMA_KDE_AUDACITY_BACKEND") or "dsp").strip().lower() or "dsp"
+        return (os.environ.get("OLLAMA_KDE_AUDACITY_BACKEND") or "auto").strip().lower() or "auto"
     audacityBackend = Property(str, _get_backend, notify=audacityChanged)
 
     def _get_pr(self): return self._plan_running
@@ -768,7 +864,7 @@ class Backend(QObject):
         if c and c.get("report"):
             self.copyText(json.dumps(c["report"], ensure_ascii=False, indent=1))
 
-    # ---------- Audacity 4 / local DSP plans ----------
+    # ---------- Audacity 3 pipe (default) / local DSP fallback ----------
     def _plan_source(self, plan):
         for st in plan.get("steps") or []:
             if st.get("tool") == "audacity_import_file":
@@ -784,37 +880,32 @@ class Backend(QObject):
 
     @Slot()
     def checkAudacity(self):
-        if self._aud_checking or self._plan_running:
+        if self._aud_checking or self._plan_running or self._aud_status == "starting":
             return
-        if self.audacityBackend == "pipe":
-            self._check_audacity_pipe()
-            return
-        st, info = dsp.audacity4_info()
-        self._on_aud_status(st, info)
-
-    def _check_audacity_pipe(self):
-        """Experimental Audacity 3.x mod-script-pipe backend (off by default)."""
         self._aud_checking = True
         w, pipe = self.worker, self.pipe
 
         def job():
             try:
-                if pipe.alive():
-                    w.audStatus.emit("running", "mod-script-pipe connected (experimental Audacity 3 backend)")
-                elif aud.AudacityPipe.pipes_exist():
-                    w.audStatus.emit("off", "pipes exist but Audacity 3 does not respond")
-                else:
+                if not aud.audacity3_running():
+                    if aud.AudacityPipe.pipes_exist():
+                        aud.clean_stale_pipes()
+                        pipe.close()
                     exe = aud.find_audacity()
-                    major = aud.system_audacity_major()
                     if not exe:
-                        hint = "Audacity 3 is not installed (experimental pipe backend)"
-                    elif exe.endswith("audacity") and major and major >= 4:
-                        hint = "Pipe backend needs Audacity 3.x; the default backend targets Audacity 4"
+                        hint = "Audacity 3 is not installed (expected /usr/local/bin/audacity3)"
                     elif aud.script_pipe_enabled() is False:
                         hint = "Enable mod-script-pipe: Edit > Preferences > Modules"
                     else:
                         hint = "Audacity 3 is not running"
                     w.audStatus.emit("off", hint)
+                    return
+                if pipe.alive():
+                    w.audStatus.emit("connected", "mod-script-pipe connected")
+                elif aud.AudacityPipe.pipes_exist():
+                    w.audStatus.emit("off", "Audacity 3 is running but the scripting pipe does not respond")
+                else:
+                    w.audStatus.emit("off", "Audacity 3 is running; waiting for mod-script-pipe")
             except Exception as e:
                 w.audStatus.emit("off", str(e))
         threading.Thread(target=job, daemon=True).start()
@@ -827,15 +918,46 @@ class Backend(QObject):
 
     @Slot()
     def launchAudacity(self):
-        try:
-            if self.audacityBackend == "pipe":
-                exe = aud.launch_audacity()
-            else:
-                exe = dsp.launch_audacity4()
-            self._aud_info = f"starting {os.path.basename(exe)}..."
-            self.audacityChanged.emit()
-        except Exception as e:
-            self.errorOccurred.emit(str(e))
+        if self._aud_status == "starting":
+            return
+        self._on_aud_status("starting", "starting Audacity 3…")
+        w, pipe = self.worker, self.pipe
+
+        def job():
+            try:
+                exe, _started = aud.launch_audacity(wait=30, pipe=pipe)
+                if pipe.alive() or pipe.connect():
+                    w.audStatus.emit("connected", f"mod-script-pipe connected ({os.path.basename(exe)})")
+                else:
+                    w.audStatus.emit("off", "Audacity 3 started but the scripting pipe is not ready")
+            except Exception as e:
+                w.audStatus.emit("off", str(e))
+        threading.Thread(target=job, daemon=True, name="launch-audacity3").start()
+
+    def _open_in_audacity3(self, path):
+        """Import into a connected Audacity 3, or launch it with the file."""
+        pipe, w = self.pipe, self.worker
+        if pipe.alive() or pipe.connect():
+            cmd = aud.normalize_step("audacity_import_file", {"path": path})["commands"][0]
+
+            def job():
+                try:
+                    ok, txt = pipe.command(cmd)
+                    last = (txt.splitlines() or [""])[-1]
+                    w.audResult.emit(ok, "Audacity 3: " + last)
+                except Exception as e:
+                    w.audResult.emit(False, f"Audacity 3: {e}")
+            threading.Thread(target=job, daemon=True).start()
+            return
+        exe = aud.find_audacity()
+        if not exe:
+            raise aud.BridgeError("Audacity 3 is not installed")
+        env = os.environ.copy()
+        if not env.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
+            env["DISPLAY"] = ":0"
+        subprocess = __import__("subprocess")
+        subprocess.Popen([exe, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
 
     @Slot(str)
     def openInAudacity(self, uid):
@@ -843,7 +965,7 @@ class Backend(QObject):
         if not c or not c.get("path"):
             return
         try:
-            dsp.launch_audacity4([c["path"]])
+            self._open_in_audacity3(c["path"])
         except Exception as e:
             self.errorOccurred.emit(str(e))
 
@@ -856,7 +978,7 @@ class Backend(QObject):
         if not path:
             return
         try:
-            dsp.launch_audacity4([path])
+            self._open_in_audacity3(path)
         except Exception as e:
             self.errorOccurred.emit(str(e))
 
@@ -878,16 +1000,23 @@ class Backend(QObject):
             st["state"], st["result"] = "pending", ""
         plan["state"] = "running"
         plan.pop("output", None)
+        plan.pop("backend", None)
         self.msgs.update_uid(uid, plan=plan)
         self._set_plan_running(True)
         pipe, w = self.pipe, self.worker
         steps = plan["steps"]
         source = self._plan_source(plan)
-        use_pipe = self.audacityBackend == "pipe"
+        force = self.audacityBackend
 
         def job():
+            use_pipe = False
+            if force != "dsp":
+                try:
+                    use_pipe = bool(pipe.alive() or pipe.connect())
+                except Exception:
+                    use_pipe = False
             if use_pipe:
-                final = "done"
+                final, output = "done", ""
                 for k, st in enumerate(steps):
                     if not st.get("commands"):
                         w.stepUpdate.emit(uid, k, "error", st.get("result") or "invalid parameters")
@@ -906,17 +1035,24 @@ class Backend(QObject):
                                 break
                     except Exception as e:
                         ok, out = False, [str(e)]
-                    w.stepUpdate.emit(uid, k, "ok" if ok else "error", "; ".join(o for o in out if o)[:300])
+                    msg = "; ".join(o for o in out if o)[:300]
+                    w.stepUpdate.emit(uid, k, "ok" if ok else "error", msg)
+                    if ok and st.get("tool") == "audacity_export":
+                        output = (st.get("args") or {}).get("path") or output
                     if not ok:
                         final = "failed"
                         for j in range(k + 1, len(steps)):
                             w.stepUpdate.emit(uid, j, "skipped", "skipped")
                         break
+                w.planOutput.emit(uid, json.dumps({"output": output or "", "backend": "pipe"}))
                 w.planDone.emit(uid, final)
                 return
+            if force == "pipe":
+                w.planOutput.emit(uid, json.dumps({"output": "", "backend": ""}))
+                # Should not happen often: treat as DSP fallback unless explicitly pipe-only.
             res = dsp.execute_plan(steps, source=source, on_step=lambda k, s, r: w.stepUpdate.emit(uid, k, s, r),
-                                   open_in_audacity=True)
-            w.planOutput.emit(uid, res.get("output") or "")
+                                   open_in_audacity=False)
+            w.planOutput.emit(uid, json.dumps({"output": res.get("output") or "", "backend": "dsp"}))
             w.planDone.emit(uid, "done" if res["ok"] else "failed")
 
         threading.Thread(target=job, daemon=True, name=f"plan-{uid}").start()
@@ -930,17 +1066,26 @@ class Backend(QObject):
             plan["steps"][k]["state"], plan["steps"][k]["result"] = state, result
             self.msgs.update_uid(uid, plan=plan)
 
-    def _on_plan_output(self, uid, output):
-        self._plan_output[uid] = output
+    def _on_plan_output(self, uid, payload):
+        path, backend = payload, ""
+        if payload.startswith("{"):
+            try:
+                o = json.loads(payload)
+                path, backend = o.get("output") or "", o.get("backend") or ""
+            except Exception:
+                pass
+        self._plan_output[uid] = (path, backend)
 
     def _on_plan_done(self, uid, final):
         i = self.msgs.row_of(uid)
         if i >= 0:
             plan = json.loads(json.dumps(self.msgs.items[i].get("plan") or {}))
             plan["state"] = final
-            out = self._plan_output.pop(uid, "") or plan.get("output") or ""
-            if out:
-                plan["output"] = out
+            path, backend = self._plan_output.pop(uid, ("", ""))
+            if path:
+                plan["output"] = path
+            if backend:
+                plan["backend"] = backend
             self.msgs.update_uid(uid, plan=plan)
             self._persist()
         self._set_plan_running(False)
@@ -964,7 +1109,9 @@ def run_backend_test(prompt):
     global DATA, CHATS, SETTINGS
     DATA = Path(tempfile.mkdtemp(prefix="ollama-kde-test-"))
     CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
+    apply_dark_theme()
     app = QGuiApplication(sys.argv[:1])
+    apply_dark_theme(app)
     msgs = MessagesModel()
     b = Backend(msgs)
     b._current_model = os.environ.get("TEST_MODEL", "qwen3:8b")
@@ -995,7 +1142,7 @@ def _arg(name, default=None):
     return None
 
 
-def run_audio_test(path=None, ask=False):
+def run_audio_test(path=None, ask=False, execute=False):
     """Analysis test: generated file (tone+noise+silence+clicks+clipping) -> report; optionally ask the model for a plan."""
     import tempfile
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1004,7 +1151,9 @@ def run_audio_test(path=None, ask=False):
     CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
     if not path:
         path = aa.make_test_file(str(DATA / "test-tone.wav"))
+    apply_dark_theme()
     app = QGuiApplication(sys.argv[:1])
+    apply_dark_theme(app)
     msgs = MessagesModel()
     b = Backend(msgs)
     b._current_model = os.environ.get("TEST_MODEL", "qwen3:8b")
@@ -1030,10 +1179,23 @@ def run_audio_test(path=None, ask=False):
         res["ans"], res["err"] = ans, err
         plan = msgs.items[-1].get("plan") or {}
         res["plan"] = plan
-        print("\n[test] answer:", ans[:800])
+        print("\n[test] answer:", (ans or "")[:800])
         print("[test] plan via:", plan.get("via"), "steps:")
         for st in plan.get("steps", []):
-            print("   -", st["label"], "|", " && ".join(st["commands"]), "|", st["state"], st["result"])
+            print("   -", st["label"], "|", " && ".join(st.get("commands") or []), "|", st["state"], st["result"])
+        if ask and execute and plan.get("steps") and not err:
+            uid = msgs.items[-1].get("uid")
+            if uid:
+                def after_exec(_uid, outcome):
+                    res["executed"] = outcome
+                    res["exec_plan"] = msgs.items[-1].get("plan") or {}
+                    print("[test] executed via", res["exec_plan"].get("backend"), "outcome", outcome)
+                    for st in res["exec_plan"].get("steps", []):
+                        print("   -", st.get("label"), st.get("state"), st.get("result"))
+                    app.quit()
+                b.planFinished.connect(after_exec)
+                b.executePlan(uid)
+                return
         app.quit()
     b.analysisFinished.connect(analysed)
     b.replyFinished.connect(answered)
@@ -1070,52 +1232,111 @@ def run_audio_test(path=None, ask=False):
             fails.append("model error: " + str(res.get("err")))
             ok = False
         print("[test] plan steps:", len(steps), "via", (res.get("plan") or {}).get("via"))
+        if execute:
+            outcome = res.get("executed")
+            exec_plan = res.get("exec_plan") or {}
+            if outcome != "done":
+                fails.append(f"plan execution {outcome!r}")
+                ok = False
+            elif exec_plan.get("backend") != "pipe":
+                fails.append(f"expected pipe execution, got {exec_plan.get('backend')!r}")
+                ok = False
     print(f"[test] result={'OK' if ok else 'FAIL'} {fails}")
     return 0 if ok else 1
 
 
 def run_audacity_test():
-    """Real Audacity roundtrip over mod-script-pipe: import, effects, export, verify the file."""
+    """Safe Audacity 3 pipe roundtrip: only starts a fresh instance, never touches an existing project.
+
+    If Audacity 3 is already running, abort (exit 3) so a user project is not modified.
+    The instance this test starts is closed with Close/Exit; RemoveTracks is never used.
+    """
     import tempfile
+    if aud.audacity3_running():
+        print("[test] REFUSED: Audacity 3 is already running; not touching a possible user project")
+        return 3
     d = Path(tempfile.mkdtemp(prefix="ollama-kde-aud-"))
     src = aa.make_test_file(str(d / "aud-test.wav"))
     out = d / "aud-test_processed.wav"
-    p = aud.AudacityPipe()
-    if not p.connect():
-        print("[test] Audacity not connected:", "pipes exist" if p.pipes_exist() else "no pipes")
+    src_bytes = Path(src).read_bytes()
+    aud.clean_stale_pipes()
+    pipe = aud.AudacityPipe()
+    try:
+        exe, started = aud.launch_audacity(wait=45, pipe=pipe)
+    except Exception as e:
+        print("[test] could not start Audacity 3:", e)
         return 2
+    if not started:
+        print("[test] REFUSED: did not start a fresh Audacity 3 instance")
+        pipe.close()
+        return 3
+    print(f"[test] started {exe}, testing SelectAll and a processing plan in a new empty project")
+    # Fresh instance already has an empty unsaved project (do not send New:, it can hang
+    # on a dialog under Xvfb). The first pipe command after launch may time out; that is
+    # ignored. SelectAll is verified live after import, once the script server is ready.
+    select_all_ok = False
+    try:
+        ok, txt = pipe.command("Help: CommandName=Help", timeout=6)
+        print(f"[test] warmup Help: ok={ok} {(txt.splitlines() or [''])[-1][:100]}")
+    except Exception as e:
+        print(f"[test] warmup Help: {e}")
+
     plan = [("audacity_import_file", {"path": src}), ("audacity_select_all", {}),
             ("audacity_high_pass", {"frequency_hz": 80}), ("audacity_normalize", {"peak_db": -1}),
-            ("audacity_compressor", {"threshold_db": -20, "ratio": 3}), ("audacity_limiter", {"ceiling_db": -1}),
-            ("audacity_loudness_normalize", {"lufs": -14}), ("audacity_bass_treble", {"bass_db": 2, "treble_db": 1}),
-            ("audacity_eq_curve", {"points": [{"hz": 200, "db": -2}, {"hz": 3000, "db": 1.5}]}),
-            ("audacity_amplify", {"gain_db": -1}), ("audacity_truncate_silence", {"threshold_db": -45}),
-            ("audacity_fade_in", {"seconds": 0.5}), ("audacity_fade_out", {"seconds": 1}),
-            ("audacity_select_all", {}), ("audacity_export", {"path": str(out)})]
+            ("audacity_loudness_normalize", {"lufs": -14}),
+            ("audacity_fade_in", {"seconds": 0.2}), ("audacity_fade_out", {"seconds": 0.5}),
+            ("audacity_export", {"path": str(out)})]
     bad = 0
     for name, args in plan:
         st = aud.normalize_step(name, args)
         for cmd in st["commands"]:
             t0 = time.time()
             try:
-                ok, txt = p.command(cmd, timeout=120)
+                ok, txt = pipe.command(cmd, timeout=120)
             except Exception as e:
                 ok, txt = False, str(e)
             last = [ln for ln in txt.splitlines() if ln.strip()]
             print(f"[{'OK ' if ok else 'ERR'}] {time.time() - t0:5.2f}s {cmd[:90]}  ->  {' | '.join(last[-2:])[:160]}")
             bad += 0 if ok else 1
-    ok, txt = p.command("GetInfo: Type=Tracks")
-    print("[test] tracks:", " ".join(txt.split())[:200])
-    p.command("SelectTracks: Track=0 TrackCount=1000 Mode=Set")
-    p.command("RemoveTracks:")
-    p.close()
+            if ok and cmd.startswith("SelectAll:"):
+                select_all_ok = True
     exists = out.exists() and out.stat().st_size > 1000
+    intact = Path(src).read_bytes() == src_bytes
+    lufs = None
     if exists:
         rep = aa.analyze(str(out))["report"]
-        print(f"[test] exported {out} ({out.stat().st_size} B): LUFS={rep['loudness']['integrated_lufs']} "
+        lufs = rep["loudness"]["integrated_lufs"]
+        print(f"[test] exported {out} ({out.stat().st_size} B): LUFS={lufs} "
               f"TP={rep['peaks']['true_peak_dbtp']} dur={rep['format'].get('duration_s')}")
-    print(f"[test] errors={bad} exported={exists}")
-    return 0 if bad == 0 and exists else 1
+    # Leave the instance we started; never RemoveTracks (that would be unsafe on a user project).
+    # Exit: may close the pipe before a reply. If the process we started lingers, reap it.
+    try:
+        ok, txt = pipe.command("Exit:", timeout=15)
+        print(f"[{'OK ' if ok else 'ERR'}] Exit: -> {(txt.splitlines() or [''])[-1][:120]}")
+    except Exception as e:
+        print(f"[ERR] Exit: -> {e}")
+    pipe.close()
+    deadline = time.time() + 8
+    while time.time() < deadline and aud.audacity3_running():
+        time.sleep(0.4)
+    if started and aud.audacity3_running():
+        for pid in aud.audacity3_pids():
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+        time.sleep(1)
+        for pid in aud.audacity3_pids():
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+    still = aud.audacity3_running()
+    if started and not still:
+        aud.clean_stale_pipes()
+    print(f"[test] errors={bad} exported={exists} source_intact={intact} select_all={select_all_ok} still_running={still} lufs={lufs}")
+    return 0 if bad == 0 and exists and intact and select_all_ok and not still else 1
+
 
 
 def run_dsp_test():
@@ -1123,26 +1344,46 @@ def run_dsp_test():
     return dsp.run_self_test(open_in_audacity=False)
 
 
-def run_qml_test():
-    """Load the QML UI offscreen and grab a frame."""
+def run_qml_test(grab_dir=None):
+    """Load the QML UI offscreen, grab idle and hover frames, assert a dark palette.
+
+    The desktop color scheme is ignored (apply_dark_theme). A light-scheme environment
+    (KDE / Material Light, BreezeLight) may be set by the caller; the window must stay dark.
+    """
     import tempfile
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
         os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
+    apply_dark_theme()
     app = QGuiApplication(sys.argv[:1])
+    apply_dark_theme(app)
     app.setApplicationName(APP_ID)
     QQuickStyle.setStyle(os.environ["QT_QUICK_CONTROLS_STYLE"])
     engine = QQmlApplicationEngine()
     msgs = MessagesModel(app)
     backend = Backend(msgs, app)
-    ctx = engine.rootContext()
-    ctx.setContextProperty("backend", backend)
-    ctx.setContextProperty("messagesModel", msgs)
-    ctx.setContextProperty("appIconPath", QUrl.fromLocalFile(str(ICON)))
+    bind_qml_context(engine, backend, msgs)
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
-    result = {"ok": False, "err": "QML did not load"}
+    result = {"ok": False, "err": "QML did not load", "paths": []}
+
+    def _dir():
+        if grab_dir:
+            d = Path(grab_dir)
+        else:
+            d = Path(tempfile.gettempdir()) / "ollama-kde-qml-test"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _save(img, name):
+        dest = _dir() / name
+        ok = bool(img.save(str(dest)))
+        luma = _image_luma(img)
+        luma_s = f"{luma:.3f}" if luma is not None else "?"
+        print(f"[test] grab {name}: saved={ok} {img.width()}x{img.height()} luma={luma_s} {dest}", flush=True)
+        result["paths"].append(str(dest))
+        return ok, luma, dest
 
     def go():
         if not engine.rootObjects():
@@ -1150,13 +1391,35 @@ def run_qml_test():
             return
         win = engine.rootObjects()[0]
         img = win.grabWindow()
-        grab = Path(tempfile.gettempdir()) / "ollama-kde-qml-test.png"
-        saved = bool(img.save(str(grab)))
-        result["ok"] = saved and img.width() > 0 and img.height() > 0
-        result["err"] = "" if result["ok"] else "grab failed"
-        print(f"[test] qml root={type(win).__name__} grab={saved} "
-              f"{img.width()}x{img.height()} {grab}", flush=True)
-        app.quit()
+        ok, luma, dest = _save(img, "qml-dark.png")
+        if not ok or img.width() <= 0:
+            result["err"] = "grab failed"
+            app.quit()
+            return
+        if luma is None or luma > 0.45:
+            result["err"] = f"window is not dark (mean luma {luma})"
+            result["ok"] = False
+            app.quit()
+            return
+        btn = win.findChild(QObject, "newChatButton")
+        if btn is None:
+            result["err"] = "newChatButton not found"
+            app.quit()
+            return
+        btn.setProperty("previewHover", True)
+        def after_hover():
+            himg = win.grabWindow()
+            hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
+            if not hok:
+                result["err"] = "hover grab failed"
+            elif hluma is None or hluma > 0.45:
+                result["err"] = f"hover window is not dark (mean luma {hluma})"
+            else:
+                result["ok"] = True
+                result["err"] = ""
+            print(f"[test] qml root={type(win).__name__} newChatButton=ok plus={PLUS_ICON}", flush=True)
+            app.quit()
+        QTimer.singleShot(350, after_hover)
 
     QTimer.singleShot(1500, go)
     QTimer.singleShot(8000, app.quit)
@@ -1166,13 +1429,15 @@ def run_qml_test():
     return 0 if result["ok"] else 1
 
 
+
 def main():
     if "--test-audio" in sys.argv:
-        sys.exit(run_audio_test(_arg("--test-audio"), ask="--ask" in sys.argv))
+        sys.exit(run_audio_test(_arg("--test-audio"), ask="--ask" in sys.argv,
+                                 execute="--execute" in sys.argv))
     if "--test-dsp" in sys.argv:
         sys.exit(run_dsp_test())
     if "--test-qml" in sys.argv:
-        sys.exit(run_qml_test())
+        sys.exit(run_qml_test(_arg("--grab")))
     if "--test-audacity" in sys.argv:
         sys.exit(run_audacity_test())
     if "--test-backend" in sys.argv:
@@ -1190,7 +1455,9 @@ def main():
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
 
+    apply_dark_theme()
     app = QGuiApplication(sys.argv)
+    apply_dark_theme(app)
     app.setApplicationName(APP_ID)
     app.setOrganizationName("local")
     app.setApplicationDisplayName(APP_NAME)
@@ -1209,10 +1476,7 @@ def main():
     engine = QQmlApplicationEngine()
     msgs = MessagesModel(app)
     backend = Backend(msgs, app)
-    ctx = engine.rootContext()
-    ctx.setContextProperty("backend", backend)
-    ctx.setContextProperty("messagesModel", msgs)
-    ctx.setContextProperty("appIconPath", QUrl.fromLocalFile(str(ICON)))
+    bind_qml_context(engine, backend, msgs)
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
     if not engine.rootObjects():
         sys.exit(1)

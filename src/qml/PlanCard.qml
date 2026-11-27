@@ -4,13 +4,15 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // Processing plan proposed by the model. Nothing runs until the user clicks "Run".
-// Effects are applied locally (ffmpeg / scipy) to a new file, then opened in Audacity 4.
+// Default: Audacity 3 mod-script-pipe. If Audacity is not connected, a local
+// ffmpeg/scipy fallback writes a new file (the source is never overwritten).
 Rectangle {
     id: card
     property var plan: ({})
     property string uid: ""
     readonly property string st: plan.state || ""
     readonly property bool canRun: (st === "proposed" || st === "failed") && !backend.planRunning
+    readonly property bool pipeOn: backend.audacityStatus === "connected"
 
     implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
     radius: Kirigami.Units.largeSpacing
@@ -30,7 +32,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Kirigami.Icon { source: "audacity"; fallback: "media-playlist-play"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Label { text: qsTr("Processing plan"); font.weight: Font.DemiBold }
+            QQC2.Label { text: qsTr("Audacity plan"); font.weight: Font.DemiBold }
             QQC2.Label {
                 text: card.st === "proposed" ? qsTr("waiting for your confirmation")
                     : card.st === "running" ? qsTr("running…")
@@ -44,6 +46,11 @@ Rectangle {
             QQC2.Label {
                 visible: card.plan.via === "text"
                 text: qsTr("parsed from text")
+                font: Kirigami.Theme.smallFont; opacity: 0.5
+            }
+            QQC2.Label {
+                visible: card.st === "done" && (card.plan.backend || "") === "dsp"
+                text: qsTr("applied locally")
                 font: Kirigami.Theme.smallFont; opacity: 0.5
             }
         }
@@ -86,7 +93,7 @@ Rectangle {
                         wrapMode: Text.Wrap
                     }
                     QQC2.Label {
-                        visible: (stepRow.modelData.commands || []).length > 0 && backend.audacityBackend === "pipe"
+                        visible: (stepRow.modelData.commands || []).length > 0
                         text: (stepRow.modelData.commands || []).join("  ·  ")
                         font.family: "monospace"
                         font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -117,11 +124,11 @@ Rectangle {
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: (card.st === "proposed" || card.st === "failed") && backend.audacityStatus !== "running"
+            visible: (card.st === "proposed" || card.st === "failed") && !card.pipeOn
             type: Kirigami.MessageType.Information
-            text: qsTr("Audacity 4 is not running. After you click Run, the processed file is saved and can be opened in Audacity 4 for review.")
+            text: qsTr("Audacity 3 is not connected: %1. If you click Run now, the plan will be applied locally to a new file.").arg(backend.audacityInfo)
             actions: [
-                Kirigami.Action { text: qsTr("Start Audacity 4"); icon.name: "media-playback-start"; onTriggered: backend.launchAudacity() }
+                Kirigami.Action { text: qsTr("Start Audacity 3"); icon.name: "media-playback-start"; onTriggered: backend.launchAudacity() }
             ]
         }
 
@@ -131,7 +138,7 @@ Rectangle {
             Item { Layout.fillWidth: true }
             QQC2.Button {
                 visible: card.st === "done" && (card.plan.output || "").length > 0
-                text: qsTr("Open in Audacity 4")
+                text: qsTr("Open in Audacity 3")
                 icon.name: "audacity"
                 enabled: backend.audacityAvailable
                 onClicked: backend.openPlanOutput(card.uid)

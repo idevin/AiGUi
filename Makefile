@@ -20,6 +20,8 @@ install:
 	for f in i18n/*.qm; do [ -e "$$f" ] && install -m 0644 "$$f" $(DESTDIR)$(APPDIR)/i18n/ || true; done
 	install -m 0644 src/qml/*.qml $(DESTDIR)$(APPDIR)/qml/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
+	install -d $(DESTDIR)$(APPDIR)/icons
+	install -m 0644 data/icons/new-chat-plus.svg $(DESTDIR)$(APPDIR)/icons/
 	install -D -m 0755 bin/ollama-kde $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	sed -i 's|/usr/share/ollama-kde|$(APPDIR)|' $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	install -D -m 0644 data/ollama-kde.desktop $(DESTDIR)$(PREFIX)/share/applications/ollama-kde.desktop

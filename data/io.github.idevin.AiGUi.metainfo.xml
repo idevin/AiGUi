@@ -14,7 +14,7 @@
   <description>
     <p>Qt 6 / Kirigami chat client for Ollama: streaming answers, chat history, markdown, code blocks, collapsible reasoning for thinking models.</p>
     <p>Attach audio files to analyse them locally (EBU R128 / BS.1770 loudness, true peak, clipping, dynamics, noise floor, silence, spectral balance, tempo, key and optional whisper.cpp transcription) and ask the model about them.</p>
-    <p>The model can propose a processing chain (normalize, loudness, compressor, limiter, EQ, filters, fades, truncate silence, export). After you click Run the plan is applied locally to a new file and opened in Audacity 4 for review.</p>
+    <p>The model can propose a processing chain (normalize, loudness, compressor, limiter, EQ, filters, fades, truncate silence, export). After you click Run the plan is executed in Audacity 3 through its scripting pipe, or applied locally to a new file if Audacity is not connected. The user interface is dark only.</p>
   </description>
   <content_rating type="oars-1.1"/>
   <releases>
@@ -23,7 +23,8 @@
         <ul>
           <li>Attach audio files (drag and drop or file dialog) with an animated waveform and spectrogram</li>
           <li>Local audio analysis report shared with the model as context</li>
-          <li>User-confirmed processing plans applied locally and opened in Audacity 4 for review</li>
+          <li>User-confirmed processing plans executed in Audacity 3 (scripting pipe) or locally as a fallback</li>
+          <li>Dark user interface only</li>
           <li>English user interface; Qt translation infrastructure for future languages</li>
         </ul>
       </description>

@@ -1,9 +1,8 @@
-"""Audacity tool whitelist and optional Audacity 3.x pipe backend.
+"""Audacity 3.x tool whitelist and mod-script-pipe client.
 
-The default 0.2.0 executor is local DSP (see dsp_executor.py) targeting
-Audacity 4 for review. This module still defines the audacity_* tool
-schemas and, when OLLAMA_KDE_AUDACITY_BACKEND=pipe, a mod-script-pipe
-client for Audacity 3.x (experimental, off by default).
+The default 0.2.0 executor talks to Audacity 3.7.x (the last series with a
+scripting API) over named pipes. If Audacity is not connected, dsp_executor
+applies the same plan locally and never overwrites the source file.
 
 Pipes: /tmp/audacity_script_pipe.to.<uid> and .from.<uid>.
 The model only gets a whitelist of commands, and nothing runs until the user
@@ -63,9 +62,13 @@ def _b_import(a):
     return [f"Import2: Filename={q(_path(a.get('path'), True))}"]
 
 
+def _select_all_cmds():
+    """Select every track for the full project length (Audacity 3.7 SelectAll)."""
+    return ["SelectAll:"]
+
+
 def _b_select_all(a):
-    return ["SelectTracks: Track=0 TrackCount=1000 Mode=Set",
-            "SelectTime: Start=0 End=0 RelativeTo=Project"]
+    return _select_all_cmds()
 
 
 def _b_select(a):
@@ -89,10 +92,6 @@ def _b_loudnorm(a):
 def _b_amplify(a):
     g = num(a.get("gain_db", 0), -50, 50)
     return [f"Amplify: Ratio={round(10 ** (g / 20), 6)} AllowClipping=0"]
-
-
-def _b_noise(a):
-    return ["NoiseReduction:"]
 
 
 def _b_compressor(a):
@@ -157,14 +156,17 @@ def _b_lowpass(a):
 
 def _b_fade_in(a):
     d = num(a.get("seconds", 1), 0.01, 60)
-    return ["SelectTracks: Track=0 TrackCount=1000 Mode=Set",
-            f"SelectTime: Start=0 End={d} RelativeTo=ProjectStart", "FadeIn:"]
+    # Reselect the whole project afterwards so later effects are not limited to the fade.
+    return _select_all_cmds() + [
+        f"SelectTime: Start=0 End={d} RelativeTo=ProjectStart", "FadeIn:",
+    ] + _select_all_cmds()
 
 
 def _b_fade_out(a):
     d = num(a.get("seconds", 2), 0.01, 60)
-    return ["SelectTracks: Track=0 TrackCount=1000 Mode=Set",
-            f"SelectTime: Start={-d} End=0 RelativeTo=ProjectEnd", "FadeOut:"]
+    return _select_all_cmds() + [
+        f"SelectTime: Start={-d} End=0 RelativeTo=ProjectEnd", "FadeOut:",
+    ] + _select_all_cmds()
 
 
 def _b_truncate(a):
@@ -200,9 +202,6 @@ TOOLS = {
     "audacity_amplify": ("Amplify or attenuate by a number of dB (no clipping).",
                          {"gain_db": {"type": "number", "description": "gain in dB (negative attenuates)"}},
                          ["gain_db"], _b_amplify, lambda a: f"Amplify {a.get('gain_db')} dB"),
-    "audacity_noise_reduction": ("Reduce broadband noise. Applied locally as a spectral denoise; "
-                                 "the experimental Audacity 3 pipe backend uses the last saved Audacity noise profile.",
-                                 {}, [], _b_noise, lambda a: "Noise reduction"),
     "audacity_compressor": ("Dynamic range compressor (applies to the selection).",
                             {"threshold_db": {"type": "number", "description": "threshold, dB"},
                              "ratio": {"type": "number", "description": "compression ratio, e.g. 3"},
@@ -393,6 +392,8 @@ class AudacityPipe:
                         return st.startswith("OK"), (text + ("\n" if text else "") + "BatchCommand finished: " + st).strip()
                 left = deadline - time.time()
                 if left <= 0:
+                    # Drop any partial reply so the next command is not desynchronised.
+                    self.buf = b""
                     raise BridgeError(f"no reply from Audacity in {int(timeout)} s (a dialog may be open)")
                 r, _, _ = select.select([self.rfd], [], [], min(left, 0.5))
                 if r:
@@ -407,14 +408,84 @@ class AudacityPipe:
                     self.buf += chunk
 
 
-# ------------------------------------------------------------------ install / launch
+# ------------------------------------------------------------------ process / pipes / launch
+def audacity3_running():
+    """True if an Audacity 3.x (scripting) process is running, not Debian Audacity 4."""
+    return bool(audacity3_pids())
+
+
+def audacity3_pids():
+    pids = []
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError:
+        return pids
+    for proc in entries:
+        if not proc.name.isdigit():
+            continue
+        try:
+            exe = os.readlink(str(proc / "exe"))
+        except OSError:
+            exe = ""
+        try:
+            cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            cmd = ""
+        blob = exe + " " + cmd
+        if "/usr/bin/audacity" in exe and "/opt/audacity3" not in blob and "audacity3" not in blob:
+            continue
+        if any(s in blob for s in ("/opt/audacity3/", "audacity3", "/usr/local/bin/audacity3")):
+            pids.append(int(proc.name))
+    return pids
+
+
+def clean_stale_pipes():
+    """Unlink leftover FIFOs only when no Audacity 3 process is running."""
+    if audacity3_running():
+        return False
+    removed = False
+    for path in (TO_PIPE, FROM_PIPE):
+        if os.path.exists(path):
+            try:
+                os.unlink(path)
+                removed = True
+            except OSError:
+                pass
+    return removed
+
+
+def wait_for_pipes(timeout=30.0, pipe=None):
+    """Wait until the scripting pipes accept a connection."""
+    client = pipe or AudacityPipe()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if client.connect() or client.alive():
+            return True
+        time.sleep(0.2)
+    return bool(client.connect())
+
+
 def find_audacity():
-    """Return the launcher path of an Audacity build that supports scripting, or None."""
-    env = os.environ.get("OLLAMA_KDE_AUDACITY")
-    for cand in ([env] if env else []) + ["/usr/local/bin/audacity3", "audacity3", "audacity"]:
-        exe = shutil.which(cand) if cand else None
-        if exe:
-            return exe
+    """Return the Audacity 3.x launcher (scripting build), never Debian Audacity 4."""
+    env = os.environ.get("OLLAMA_KDE_AUDACITY3") or os.environ.get("OLLAMA_KDE_AUDACITY")
+    candidates = ([env] if env else []) + [
+        "/usr/local/bin/audacity3", "audacity3", "/opt/audacity3/AppRun",
+    ]
+    seen = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        if os.path.isabs(cand) and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            exe = cand
+        else:
+            exe = shutil.which(cand)
+        if not exe:
+            continue
+        resolved = str(Path(exe).resolve())
+        if resolved == "/usr/bin/audacity" or resolved.endswith("/usr/bin/audacity"):
+            continue
+        return exe
     return None
 
 
@@ -425,7 +496,6 @@ def system_audacity_major():
         return int(out.split(":")[-1].split(".")[0]) if out else None
     except Exception:
         return None
-
 
 def script_pipe_enabled():
     try:
@@ -440,13 +510,28 @@ def script_pipe_enabled():
     return bool(v and v.group(1) == "1")
 
 
-def launch_audacity():
+def launch_audacity(wait=30.0, pipe=None):
+    """Start Audacity 3 if needed, clean stale FIFOs first, and optionally wait for the pipe.
+
+    Returns (exe, started) where started is True if this call created a new process.
+    """
     exe = find_audacity()
     if not exe:
-        raise BridgeError("Audacity not found")
-    subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
-    return exe
+        raise BridgeError("Audacity 3 not found (expected /usr/local/bin/audacity3)")
+    started = False
+    if not audacity3_running():
+        clean_stale_pipes()
+        env = os.environ.copy()
+        if not env.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
+            env["DISPLAY"] = ":0"
+        subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+        started = True
+    if wait:
+        if not wait_for_pipes(wait, pipe):
+            raise BridgeError("Audacity 3 started but mod-script-pipe did not come up; "
+                              "enable it under Edit > Preferences > Modules")
+    return exe, started
 
 
 def plan_summary(plan):
