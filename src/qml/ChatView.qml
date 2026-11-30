@@ -85,50 +85,7 @@ Item {
                     QQC2.ToolTip.text: text
                     onClicked: view.toggleSidebar()
                 }
-                QQC2.Label { text: qsTr("Model:") }
-                QQC2.ComboBox {
-                    id: modelBox
-                    model: backend.models
-                    enabled: !backend.busy && count > 0
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 12
-                    displayText: count > 0 ? currentText : qsTr("no models")
-                    onActivated: backend.currentModel = currentText
-                    function sync() { currentIndex = backend.models.indexOf(backend.currentModel) }
-                    Component.onCompleted: sync()
-                    Connections {
-                        target: backend
-                        function onModelsChanged() { modelBox.sync() }
-                        function onCurrentModelChanged() { modelBox.sync() }
-                    }
-                }
-                QQC2.ToolButton {
-                    icon.name: "view-refresh"
-                    display: QQC2.AbstractButton.IconOnly
-                    text: qsTr("Refresh model list")
-                    QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: text
-                    onClicked: backend.refreshModels()
-                }
-                QQC2.Switch {
-                    text: qsTr("Thinking")
-                    checked: backend.thinkEnabled
-                    onToggled: backend.thinkEnabled = checked
-                    QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: qsTr("qwen3 thinking mode (turn off for faster answers)")
-                }
-                QQC2.Switch {
-                    text: qsTr("Speech")
-                    checked: backend.transcribeEnabled
-                    enabled: backend.whisperReady
-                    onToggled: backend.transcribeEnabled = checked
-                    QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: backend.whisperReady ? qsTr("Transcribe speech in attached audio (whisper.cpp, local)")
-                                                            : qsTr("Speech recognition needs whisper.cpp and a ggml model")
-                }
                 Item { Layout.fillWidth: true }
-                AudacityIndicator {}
-                Kirigami.Separator { Layout.fillHeight: true; Layout.margins: Kirigami.Units.smallSpacing }
-                StatusIndicator {}
             }
         }
 

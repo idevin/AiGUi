@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Anime-style tapered gear: white body, cyan glow on the left, pink on the right. -->
+  <defs>
+    <linearGradient id="core" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#e8ecf4"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <!-- 8-tooth cog with slightly pointed teeth -->
+    <path id="cog" d="M32 8 L36.2 8.6 L37.6 14.4 L42.2 12.8 L45.8 16.4 L44.2 21 L50 22.4 L50.6 26.6
+                      L45.4 28.8 L45.4 35.2 L50.6 37.4 L50 41.6 L44.2 43 L45.8 47.6 L42.2 51.2
+                      L37.6 49.6 L36.2 55.4 L32 56 L27.8 55.4 L26.4 49.6 L21.8 51.2 L18.2 47.6
+                      L19.8 43 L14 41.6 L13.4 37.4 L18.6 35.2 L18.6 28.8 L13.4 26.6 L14 22.4
+                      L19.8 21 L18.2 16.4 L21.8 12.8 L26.4 14.4 L27.8 8.6 Z"/>
+  </defs>
+  <g filter="url(#softGlow)">
+    <use href="#cog" fill="#3ce7f0" transform="translate(-1.1,0)"/>
+    <use href="#cog" fill="#ff6eb6" transform="translate(1.1,0)"/>
+  </g>
+  <use href="#cog" fill="url(#core)"/>
+  <circle cx="32" cy="32" r="7.2" fill="#1b1b1b"/>
+  <circle cx="32" cy="32" r="5.2" fill="none" stroke="#ffffff" stroke-width="1.6"/>
+</svg>

@@ -27,7 +27,17 @@ PLUS_ICON = next((p for p in (
     HERE / "icons" / "new-chat-plus.svg",
     HERE.parent / "data" / "icons" / "new-chat-plus.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "new-chat-plus.svg")
+SEARCH_ICON = next((p for p in (
+    HERE / "icons" / "search-chats.svg",
+    HERE.parent / "data" / "icons" / "search-chats.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "search-chats.svg")
+SETTINGS_ICON = next((p for p in (
+    HERE / "icons" / "settings-gear.svg",
+    HERE.parent / "data" / "icons" / "settings-gear.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "settings-gear.svg")
 VERSION = "0.2.0"
+UI_SCALE_PRESETS = (0.75, 0.90, 1.0, 1.10, 1.25, 1.50, 1.75, 2.0)
+_APPLIED_UI_SCALE = 1.0
 OLLAMA = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
 I18N = next((p for p in (HERE / "i18n", HERE.parent / "i18n") if p.is_dir()), HERE / "i18n")
 DATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / APP_ID
@@ -171,12 +181,46 @@ def apply_dark_theme(app=None):
     QGuiApplication.setPalette(pal)
 
 
+
+def snap_ui_scale(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(UI_SCALE_PRESETS, key=lambda p: abs(p - x))
+
+
+def read_saved_ui_scale():
+    try:
+        return snap_ui_scale(json.loads(SETTINGS.read_text()).get("ui_scale", 1.0))
+    except Exception:
+        return 1.0
+
+
+def apply_ui_scale_env():
+    """Set QT_SCALE_FACTOR from saved settings before QGuiApplication is created."""
+    global _APPLIED_UI_SCALE
+    env_override = os.environ.get("OLLAMA_KDE_UI_SCALE")
+    if env_override:
+        _APPLIED_UI_SCALE = snap_ui_scale(env_override)
+        os.environ["QT_SCALE_FACTOR"] = str(_APPLIED_UI_SCALE)
+        return _APPLIED_UI_SCALE
+    if "QT_SCALE_FACTOR" in os.environ:
+        _APPLIED_UI_SCALE = snap_ui_scale(os.environ["QT_SCALE_FACTOR"])
+        return _APPLIED_UI_SCALE
+    _APPLIED_UI_SCALE = read_saved_ui_scale()
+    os.environ["QT_SCALE_FACTOR"] = str(_APPLIED_UI_SCALE)
+    return _APPLIED_UI_SCALE
+
+
 def bind_qml_context(engine, backend, msgs):
     ctx = engine.rootContext()
     ctx.setContextProperty("backend", backend)
     ctx.setContextProperty("messagesModel", msgs)
     ctx.setContextProperty("appIconPath", QUrl.fromLocalFile(str(ICON)))
     ctx.setContextProperty("newChatIconPath", QUrl.fromLocalFile(str(PLUS_ICON)))
+    ctx.setContextProperty("searchChatsIconPath", QUrl.fromLocalFile(str(SEARCH_ICON)))
+    ctx.setContextProperty("settingsIconPath", QUrl.fromLocalFile(str(SETTINGS_ICON)))
 
 
 def _image_luma(img):
@@ -324,6 +368,7 @@ class Backend(QObject):
     planRunningChanged = Signal()
     analysisFinished = Signal(str, str)  # (uid, error), for tests
     planFinished = Signal(str, str)      # (uid, outcome), for tests
+    uiScaleChanged = Signal()
 
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
@@ -352,6 +397,8 @@ class Backend(QObject):
         self.worker.planOutput.connect(self._on_plan_output)
         self.worker.audStatus.connect(self._on_aud_status)
         self._plan_output = {}
+        self._ui_scale = 1.0
+        self._applied_ui_scale = _APPLIED_UI_SCALE
         self.worker.audResult.connect(lambda ok, t: self.errorOccurred.emit(t) if not ok else None)
         CHATS.mkdir(parents=True, exist_ok=True)
         self._load_settings()
@@ -436,6 +483,21 @@ class Backend(QObject):
     def _get_cid(self): return self._chat["id"] if self._chat else ""
     currentChatId = Property(str, _get_cid, notify=currentChatIdChanged)
 
+    def _get_ui_scale(self): return self._ui_scale
+    def _set_ui_scale(self, v):
+        v = snap_ui_scale(v)
+        if v != self._ui_scale:
+            self._ui_scale = v
+            self.uiScaleChanged.emit()
+            self._save_settings()
+    uiScale = Property(float, _get_ui_scale, _set_ui_scale, notify=uiScaleChanged)
+
+    def _get_applied_ui_scale(self): return self._applied_ui_scale
+    appliedUiScale = Property(float, _get_applied_ui_scale, notify=uiScaleChanged)
+
+    def _get_ui_scale_presets(self): return list(UI_SCALE_PRESETS)
+    uiScalePresets = Property("QVariantList", _get_ui_scale_presets, constant=True)
+
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
@@ -453,6 +515,8 @@ class Backend(QObject):
             self._current_model = s.get("model", "")
             self._think = bool(s.get("think", True))
             self._transcribe = bool(s.get("transcribe", False))
+            if "ui_scale" in s:
+                self._ui_scale = snap_ui_scale(s.get("ui_scale"))
         except Exception:
             pass
 
@@ -460,7 +524,8 @@ class Backend(QObject):
         try:
             DATA.mkdir(parents=True, exist_ok=True)
             SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think,
-                                               "transcribe": self._transcribe}))
+                                               "transcribe": self._transcribe,
+                                               "ui_scale": self._ui_scale}))
         except Exception:
             pass
 
@@ -1345,15 +1410,15 @@ def run_dsp_test():
 
 
 def run_qml_test(grab_dir=None):
-    """Load the QML UI offscreen, grab idle and hover frames, assert a dark palette.
-
-    The desktop color scheme is ignored (apply_dark_theme). A light-scheme environment
-    (KDE / Material Light, BreezeLight) may be set by the caller; the window must stay dark.
-    """
+    """Load the QML UI offscreen and grab idle, hover, search and settings frames."""
     import tempfile
+    global DATA, CHATS, SETTINGS
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
         os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
+    DATA = Path(tempfile.mkdtemp(prefix="ollama-kde-qml-"))
+    CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
+    CHATS.mkdir(parents=True, exist_ok=True)
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
     apply_dark_theme()
@@ -1364,6 +1429,12 @@ def run_qml_test(grab_dir=None):
     engine = QQmlApplicationEngine()
     msgs = MessagesModel(app)
     backend = Backend(msgs, app)
+    backend._chats = [
+        {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
+        {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
+        {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
+    ]
+    backend.chatsChanged.emit()
     bind_qml_context(engine, backend, msgs)
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
     result = {"ok": False, "err": "QML did not load", "paths": []}
@@ -1385,52 +1456,79 @@ def run_qml_test(grab_dir=None):
         result["paths"].append(str(dest))
         return ok, luma, dest
 
+    def _ok_dark(ok, luma, what):
+        if not ok:
+            result["err"] = f"{what} grab failed"
+            return False
+        if luma is None or luma > 0.45:
+            result["err"] = f"{what} window is not dark (mean luma {luma})"
+            return False
+        return True
+
     def go():
         if not engine.rootObjects():
             app.quit()
             return
         win = engine.rootObjects()[0]
-        btn = win.findChild(QObject, "newChatButton")
-        if btn is None:
-            result["err"] = "newChatButton not found"
+        plus = win.findChild(QObject, "newChatButton")
+        search = win.findChild(QObject, "searchChatsButton")
+        settings = win.findChild(QObject, "settingsButton")
+        search_pop = win.findChild(QObject, "chatSearchPopup")
+        settings_pop = win.findChild(QObject, "settingsPopup")
+        missing = [n for n, o in (("newChatButton", plus), ("searchChatsButton", search),
+                                  ("settingsButton", settings), ("chatSearchPopup", search_pop),
+                                  ("settingsPopup", settings_pop)) if o is None]
+        if missing:
+            result["err"] = "missing QML objects: " + ", ".join(missing)
             app.quit()
             return
-        # The plus sits in the top-left; a pointer at (0,0) would keep it hovered.
-        # Force idle, then hover, so the two grabs are distinct and tooltips stay hidden.
-        btn.setProperty("previewState", -1)
+        for b in (plus, search, settings):
+            b.setProperty("previewState", -1)
 
         def grab_idle():
             img = win.grabWindow()
             ok, luma, dest = _save(img, "qml-dark.png")
-            if not ok or img.width() <= 0:
-                result["err"] = "grab failed"
+            if not _ok_dark(ok, luma, "idle"):
                 app.quit()
                 return
-            if luma is None or luma > 0.45:
-                result["err"] = f"window is not dark (mean luma {luma})"
-                result["ok"] = False
-                app.quit()
-                return
-            btn.setProperty("previewState", 1)
+            plus.setProperty("previewState", 1)
 
             def after_hover():
                 himg = win.grabWindow()
                 hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
-                if not hok:
-                    result["err"] = "hover grab failed"
-                elif hluma is None or hluma > 0.45:
-                    result["err"] = f"hover window is not dark (mean luma {hluma})"
-                else:
-                    result["ok"] = True
-                    result["err"] = ""
-                print(f"[test] qml root={type(win).__name__} newChatButton=ok plus={PLUS_ICON}", flush=True)
-                app.quit()
-            QTimer.singleShot(350, after_hover)
+                if not _ok_dark(hok, hluma, "hover"):
+                    app.quit()
+                    return
+                plus.setProperty("previewState", -1)
+                search_pop.setProperty("previewOpen", True)
 
+                def after_search():
+                    simg = win.grabWindow()
+                    sok, sluma, sdest = _save(simg, "qml-dark-search.png")
+                    if not _ok_dark(sok, sluma, "search"):
+                        app.quit()
+                        return
+                    search_pop.setProperty("previewOpen", False)
+                    settings_pop.setProperty("previewOpen", True)
+
+                    def after_settings():
+                        gimg = win.grabWindow()
+                        gok, gluma, gdest = _save(gimg, "qml-dark-settings.png")
+                        if not _ok_dark(gok, gluma, "settings"):
+                            app.quit()
+                            return
+                        result["ok"] = True
+                        result["err"] = ""
+                        print(f"[test] qml root={type(win).__name__} "
+                              f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON}", flush=True)
+                        app.quit()
+                    QTimer.singleShot(400, after_settings)
+                QTimer.singleShot(400, after_search)
+            QTimer.singleShot(350, after_hover)
         QTimer.singleShot(350, grab_idle)
 
     QTimer.singleShot(1500, go)
-    QTimer.singleShot(8000, app.quit)
+    QTimer.singleShot(15000, app.quit)
     app.exec()
     if not result["ok"]:
         print("[test] QML smoke test failed:", result["err"])
@@ -1463,6 +1561,7 @@ def main():
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
 
+    apply_ui_scale_env()
     apply_dark_theme()
     app = QGuiApplication(sys.argv)
     apply_dark_theme(app)

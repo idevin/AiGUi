@@ -18,10 +18,24 @@ Rectangle {
         anchors.margins: Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.smallSpacing
 
-        NewChatButton {
-            Layout.alignment: Qt.AlignLeft
+        RowLayout {
+            Layout.fillWidth: true
             Layout.bottomMargin: Kirigami.Units.smallSpacing
-            onClicked: sidebar.newChatRequested()
+            spacing: Kirigami.Units.smallSpacing
+            Item { Layout.fillWidth: true }
+            AnimeIconButton {
+                id: searchBtn
+                objectName: "searchChatsButton"
+                text: qsTr("Search chats")
+                iconSource: (typeof searchChatsIconPath !== "undefined") ? searchChatsIconPath : ""
+                hoverRotation: 12
+                glyphScale: 0.70
+                onClicked: searchPopup.open()
+            }
+            NewChatButton {
+                id: newChatBtn
+                onClicked: sidebar.newChatRequested()
+            }
         }
 
         QQC2.ScrollView {
@@ -87,5 +101,20 @@ Rectangle {
                 }
             }
         }
+
+        AnimeIconButton {
+            id: settingsBtn
+            objectName: "settingsButton"
+            Layout.alignment: Qt.AlignLeft
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            text: qsTr("Settings")
+            iconSource: (typeof settingsIconPath !== "undefined") ? settingsIconPath : ""
+            hoverRotation: 45
+            glyphScale: 0.72
+            onClicked: settingsPopup.open()
+        }
     }
+
+    ChatSearchPopup { id: searchPopup }
+    SettingsPopup { id: settingsPopup }
 }
