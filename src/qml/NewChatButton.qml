@@ -3,16 +3,16 @@ import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
 // Icon-only "New chat" control. The plus is an anime-style tapered cross
-// (cyan glow on the left, pink on the right). Hover: spring scale, 45° turn,
+// (cyan glow on the left, pink on the right). Hover: spring scale, 90° turn,
 // glow; press: squish. Honours prefers-reduced-motion when Qt exposes it.
 QQC2.ToolButton {
     id: btn
     objectName: "newChatButton"
-    // Set from the offscreen QML test to capture a hover frame without a pointer.
-    property bool previewHover: false
+    // 0 = follow the pointer; 1 = force hover (tests); -1 = force idle (tests).
+    property int previewState: 0
 
     readonly property bool reduceMotion: !!(Qt.styleHints && Qt.styleHints.prefersReducedMotion)
-    readonly property bool lit: hovered || previewHover
+    readonly property bool lit: previewState === 1 || (previewState === 0 && hovered)
     readonly property int motionMs: reduceMotion ? 0 : 220
 
     display: QQC2.AbstractButton.IconOnly
@@ -20,7 +20,7 @@ QQC2.ToolButton {
     Accessible.name: qsTr("New chat")
     Accessible.role: Accessible.Button
     Accessible.onPressAction: clicked()
-    QQC2.ToolTip.visible: hovered
+    QQC2.ToolTip.visible: previewState === 0 && hovered
     QQC2.ToolTip.delay: 400
     QQC2.ToolTip.text: text
     implicitWidth: Kirigami.Units.iconSizes.medium + Kirigami.Units.smallSpacing * 3
@@ -63,7 +63,7 @@ QQC2.ToolButton {
     contentItem: Item {
         id: glyph
         scale: btn.reduceMotion ? 1 : (btn.down ? 0.88 : (btn.lit ? 1.08 : 1))
-        rotation: btn.reduceMotion ? 0 : (btn.lit ? 45 : 0)
+        rotation: btn.reduceMotion ? 0 : (btn.lit ? 90 : 0)
         Behavior on scale {
             enabled: !btn.reduceMotion
             NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 2.4 }

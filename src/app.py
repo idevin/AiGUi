@@ -1390,36 +1390,44 @@ def run_qml_test(grab_dir=None):
             app.quit()
             return
         win = engine.rootObjects()[0]
-        img = win.grabWindow()
-        ok, luma, dest = _save(img, "qml-dark.png")
-        if not ok or img.width() <= 0:
-            result["err"] = "grab failed"
-            app.quit()
-            return
-        if luma is None or luma > 0.45:
-            result["err"] = f"window is not dark (mean luma {luma})"
-            result["ok"] = False
-            app.quit()
-            return
         btn = win.findChild(QObject, "newChatButton")
         if btn is None:
             result["err"] = "newChatButton not found"
             app.quit()
             return
-        btn.setProperty("previewHover", True)
-        def after_hover():
-            himg = win.grabWindow()
-            hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
-            if not hok:
-                result["err"] = "hover grab failed"
-            elif hluma is None or hluma > 0.45:
-                result["err"] = f"hover window is not dark (mean luma {hluma})"
-            else:
-                result["ok"] = True
-                result["err"] = ""
-            print(f"[test] qml root={type(win).__name__} newChatButton=ok plus={PLUS_ICON}", flush=True)
-            app.quit()
-        QTimer.singleShot(350, after_hover)
+        # The plus sits in the top-left; a pointer at (0,0) would keep it hovered.
+        # Force idle, then hover, so the two grabs are distinct and tooltips stay hidden.
+        btn.setProperty("previewState", -1)
+
+        def grab_idle():
+            img = win.grabWindow()
+            ok, luma, dest = _save(img, "qml-dark.png")
+            if not ok or img.width() <= 0:
+                result["err"] = "grab failed"
+                app.quit()
+                return
+            if luma is None or luma > 0.45:
+                result["err"] = f"window is not dark (mean luma {luma})"
+                result["ok"] = False
+                app.quit()
+                return
+            btn.setProperty("previewState", 1)
+
+            def after_hover():
+                himg = win.grabWindow()
+                hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
+                if not hok:
+                    result["err"] = "hover grab failed"
+                elif hluma is None or hluma > 0.45:
+                    result["err"] = f"hover window is not dark (mean luma {hluma})"
+                else:
+                    result["ok"] = True
+                    result["err"] = ""
+                print(f"[test] qml root={type(win).__name__} newChatButton=ok plus={PLUS_ICON}", flush=True)
+                app.quit()
+            QTimer.singleShot(350, after_hover)
+
+        QTimer.singleShot(350, grab_idle)
 
     QTimer.singleShot(1500, go)
     QTimer.singleShot(8000, app.quit)

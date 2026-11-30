@@ -18,29 +18,10 @@ Rectangle {
         anchors.margins: Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.smallSpacing
 
-        RowLayout {
-            spacing: Kirigami.Units.smallSpacing
+        NewChatButton {
+            Layout.alignment: Qt.AlignLeft
             Layout.bottomMargin: Kirigami.Units.smallSpacing
-            Kirigami.Icon {
-                source: appIconPath
-                implicitWidth: Kirigami.Units.iconSizes.medium
-                implicitHeight: Kirigami.Units.iconSizes.medium
-            }
-            Kirigami.Heading {
-                text: "Ollama Chat"
-                level: 2
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
-            NewChatButton {
-                onClicked: sidebar.newChatRequested()
-            }
-        }
-
-        Kirigami.Heading {
-            level: 5
-            text: qsTr("History")
-            opacity: 0.6
+            onClicked: sidebar.newChatRequested()
         }
 
         QQC2.ScrollView {
