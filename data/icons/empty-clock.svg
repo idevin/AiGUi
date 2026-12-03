@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Anime-style clock: white face, cyan glow on the left, pink on the right, sparkle accents. -->
+  <defs>
+    <linearGradient id="core" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#e8ecf4"/>
+    </linearGradient>
+    <linearGradient id="face" x1="22" y1="16" x2="44" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#d9e2f0" stop-opacity="0.05"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="spark" d="M0,-5 L1.15,-1.15 L5,0 L1.15,1.15 L0,5 L-1.15,1.15 L-5,0 L-1.15,-1.15 Z"/>
+    <path id="hour" d="M32,33.4 L33.55,32 L32,22.2 L30.45,32 Z"/>
+    <path id="minute" d="M32,33.6 L33.7,32 L32,17.6 L30.3,32 Z"/>
+  </defs>
+
+  <g filter="url(#softGlow)">
+    <use href="#spark" fill="#3ce7f0" transform="translate(52,11) scale(0.85)"/>
+    <use href="#spark" fill="#ff6eb6" transform="translate(11,50) scale(0.7)"/>
+    <use href="#spark" fill="#ffffff" transform="translate(54,24) scale(0.42)" opacity="0.9"/>
+  </g>
+
+  <g opacity="0.9" filter="url(#softGlow)" fill="none">
+    <circle cx="32" cy="32" r="20.2" stroke="#3ce7f0" stroke-width="3.6" transform="translate(-1.1,0)"/>
+    <circle cx="32" cy="32" r="20.2" stroke="#ff6eb6" stroke-width="3.6" transform="translate(1.1,0)"/>
+  </g>
+
+  <circle cx="32" cy="32" r="20.2" fill="none" stroke="url(#core)" stroke-width="3.2"/>
+  <circle cx="32" cy="32" r="17.2" fill="url(#face)"/>
+
+  <g stroke="url(#core)" stroke-linecap="round">
+    <path d="M32,14.6 L32,18.2" stroke-width="2.1"/>
+    <path d="M49.4,32 L45.8,32" stroke-width="2.1"/>
+    <path d="M32,49.4 L32,45.8" stroke-width="2.1"/>
+    <path d="M14.6,32 L18.2,32" stroke-width="2.1"/>
+    <path d="M40.7,16.3 L39.4,18.6" stroke-width="1.2" opacity="0.85"/>
+    <path d="M47.7,23.3 L45.4,24.6" stroke-width="1.2" opacity="0.85"/>
+    <path d="M47.7,40.7 L45.4,39.4" stroke-width="1.2" opacity="0.85"/>
+    <path d="M40.7,47.7 L39.4,45.4" stroke-width="1.2" opacity="0.85"/>
+    <path d="M23.3,47.7 L24.6,45.4" stroke-width="1.2" opacity="0.85"/>
+    <path d="M16.3,40.7 L18.6,39.4" stroke-width="1.2" opacity="0.85"/>
+    <path d="M16.3,23.3 L18.6,24.6" stroke-width="1.2" opacity="0.85"/>
+    <path d="M23.3,16.3 L24.6,18.6" stroke-width="1.2" opacity="0.85"/>
+  </g>
+
+  <!-- 10:10 hands: hour at 10, minute at 2 -->
+  <g filter="url(#softGlow)">
+    <use href="#hour" fill="#3ce7f0" transform="rotate(-60 32 32) translate(-0.8,0)" opacity="0.7"/>
+    <use href="#minute" fill="#ff6eb6" transform="rotate(60 32 32) translate(0.8,0)" opacity="0.7"/>
+  </g>
+  <use href="#hour" fill="url(#core)" transform="rotate(-60 32 32)"/>
+  <use href="#minute" fill="url(#core)" transform="rotate(60 32 32)"/>
+
+  <circle cx="32" cy="32" r="3.15" fill="url(#core)"/>
+  <circle cx="32" cy="32" r="1.45" fill="#ffffff"/>
+</svg>

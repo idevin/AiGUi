@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Item {
     id: view
@@ -176,7 +177,7 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: inputRow.implicitHeight + Kirigami.Units.largeSpacing * 2
+            implicitHeight: inputRow.implicitHeight + Theme.modalPadding
             Kirigami.Theme.colorSet: Kirigami.Theme.Window
             Kirigami.Theme.inherit: false
             color: Kirigami.Theme.backgroundColor
@@ -184,8 +185,8 @@ Item {
             RowLayout {
                 id: inputRow
                 anchors.fill: parent
-                anchors.margins: Kirigami.Units.largeSpacing
-                spacing: Kirigami.Units.largeSpacing
+                anchors.margins: Theme.sectionSpacing
+                spacing: Theme.sectionSpacing
 
                 QQC2.ToolButton {
                     Layout.alignment: Qt.AlignBottom
@@ -196,28 +197,61 @@ Item {
                     QQC2.ToolTip.text: qsTr("Attach an audio file for analysis (Ctrl+O)")
                     onClicked: fileDialog.open()
                 }
-                QQC2.ScrollView {
+                QQC2.ToolButton {
+                    Layout.alignment: Qt.AlignBottom
+                    icon.name: "folder-image"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: qsTr("Generate image")
+                    enabled: !backend.busy && input.text.trim().length > 0
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
+                                                            : qsTr("ComfyUI is offline — start the comfyui service")
+                    onClicked: {
+                        const t = input.text.trim()
+                        if (t.length === 0 || backend.busy)
+                            return
+                        view.stick = true
+                        backend.generateImage(t)
+                        input.text = ""
+                    }
+                }
+                Item {
+                    id: inputBox
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(Math.max(input.implicitHeight, Kirigami.Units.gridUnit * 2.2), Kirigami.Units.gridUnit * 9)
-                    QQC2.TextArea {
-                        id: input
-                        placeholderText: qsTr("Type a message…  (Enter to send, Shift+Enter for a new line)")
-                        wrapMode: TextEdit.Wrap
-                        focus: true
-                        Keys.onPressed: (event) => {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
-                                view.sendInput()
-                                event.accepted = true
+                    Layout.preferredHeight: Math.min(Math.max(input.implicitHeight, Theme.chatAreaMinHeight), Kirigami.Units.gridUnit * 9)
+                    QQC2.ScrollView {
+                        anchors.fill: parent
+                        AppTextArea {
+                            id: input
+                            objectName: "chatInput"
+                            placeholderText: qsTr("Type a message…  (Enter to send, Shift+Enter for a new line)")
+                            focus: true
+                            rightPadding: Theme.inputPaddingH + sendBtn.width + Kirigami.Units.smallSpacing
+                            Keys.onPressed: (event) => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+                                    view.sendInput()
+                                    event.accepted = true
+                                }
                             }
                         }
                     }
-                }
-                QQC2.Button {
-                    Layout.alignment: Qt.AlignBottom
-                    text: backend.busy ? qsTr("Stop") : qsTr("Send")
-                    icon.name: backend.busy ? "media-playback-stop" : "document-send"
-                    enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
-                    onClicked: backend.busy ? backend.stop() : view.sendInput()
+                    AnimeIconButton {
+                        id: sendBtn
+                        objectName: "sendButton"
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: backend.busy ? qsTr("Stop") : qsTr("Send")
+                        iconSource: backend.busy
+                            ? ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
+                            : ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
+                        hoverRotation: backend.busy ? 0 : 28
+                        glyphScale: 0.70
+                        enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
+                        opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                        onClicked: backend.busy ? backend.stop() : view.sendInput()
+                    }
                 }
             }
         }

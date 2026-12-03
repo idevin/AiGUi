@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -10,13 +11,16 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Qt,
-                            QTimer, QTranslator, QUrl, Property, Signal, Slot)
+                            QProcess, QProcessEnvironment, QTimer, QTranslator, QUrl,
+                            Property, Signal, Slot)
+from PySide6.QtQml import qmlRegisterSingletonType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audacity_bridge as aud  # noqa: E402
 import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
+import image_gen as ig  # noqa: E402
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 APP_ID = "ollama-kde"
@@ -35,14 +39,59 @@ SETTINGS_ICON = next((p for p in (
     HERE / "icons" / "settings-gear.svg",
     HERE.parent / "data" / "icons" / "settings-gear.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "settings-gear.svg")
+EMPTY_CLOCK_ICON = next((p for p in (
+    HERE / "icons" / "empty-clock.svg",
+    HERE.parent / "data" / "icons" / "empty-clock.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "empty-clock.svg")
+SEND_ARROW_ICON = next((p for p in (
+    HERE / "icons" / "send-arrow.svg",
+    HERE.parent / "data" / "icons" / "send-arrow.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "send-arrow.svg")
+SEND_STOP_ICON = next((p for p in (
+    HERE / "icons" / "send-stop.svg",
+    HERE.parent / "data" / "icons" / "send-stop.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "send-stop.svg")
 VERSION = "0.2.0"
 UI_SCALE_PRESETS = (0.75, 0.90, 1.0, 1.10, 1.25, 1.50, 1.75, 2.0)
 _APPLIED_UI_SCALE = 1.0
 OLLAMA = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
 I18N = next((p for p in (HERE / "i18n", HERE.parent / "i18n") if p.is_dir()), HERE / "i18n")
-DATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / APP_ID
+AIGUI_HOME = Path(os.environ.get("AIGUI_HOME") or (Path.home() / "AIGUI"))
+os.environ.setdefault("XDG_CACHE_HOME", str(AIGUI_HOME / "cache"))
+
+
+def _default_data_dir() -> Path:
+    env = os.environ.get("OLLAMA_KDE_DATA")
+    if env:
+        return Path(env)
+    return AIGUI_HOME / "data"
+
+
+def migrate_legacy_app_data(dest: Path) -> None:
+    """Move leftover XDG app data into ~/AIGUI/data when dest does not already have it."""
+    old = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / APP_ID
+    try:
+        if not old.is_dir() or dest.resolve() == old.resolve():
+            return
+    except OSError:
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("settings.json", "chats", "images", "whisper"):
+        src, dst = old / name, dest / name
+        if src.exists() and not dst.exists():
+            shutil.move(str(src), str(dst))
+    try:
+        if old.is_dir() and not any(old.iterdir()):
+            old.rmdir()
+    except OSError:
+        pass
+
+
+DATA = _default_data_dir()
 CHATS = DATA / "chats"
 SETTINGS = DATA / "settings.json"
+IMAGES = DATA / "images"
+migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
     "You are an audio assistant inside the Ollama Chat desktop app (KDE). Reply in the user's language, briefly "
@@ -214,6 +263,11 @@ def apply_ui_scale_env():
 
 
 def bind_qml_context(engine, backend, msgs):
+    qml_dir = HERE / "qml"
+    engine.addImportPath(str(qml_dir))
+    if not getattr(bind_qml_context, "_theme_registered", False):
+        qmlRegisterSingletonType(QUrl.fromLocalFile(str(qml_dir / "Theme.qml")), "AiGUi", 1, 0, "Theme")
+        bind_qml_context._theme_registered = True
     ctx = engine.rootContext()
     ctx.setContextProperty("backend", backend)
     ctx.setContextProperty("messagesModel", msgs)
@@ -221,6 +275,9 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("newChatIconPath", QUrl.fromLocalFile(str(PLUS_ICON)))
     ctx.setContextProperty("searchChatsIconPath", QUrl.fromLocalFile(str(SEARCH_ICON)))
     ctx.setContextProperty("settingsIconPath", QUrl.fromLocalFile(str(SETTINGS_ICON)))
+    ctx.setContextProperty("emptyClockIconPath", QUrl.fromLocalFile(str(EMPTY_CLOCK_ICON)))
+    ctx.setContextProperty("sendArrowIconPath", QUrl.fromLocalFile(str(SEND_ARROW_ICON)))
+    ctx.setContextProperty("sendStopIconPath", QUrl.fromLocalFile(str(SEND_STOP_ICON)))
 
 
 def _image_luma(img):
@@ -248,6 +305,9 @@ class Worker(QObject):
     planOutput = Signal(str, str)  # uid, output path
     audStatus = Signal(str, str)
     audResult = Signal(bool, str)
+    comfyStatus = Signal(bool)
+    imageDone = Signal(str, object)
+    imageFailed = Signal(str, str)
 
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
@@ -369,6 +429,8 @@ class Backend(QObject):
     analysisFinished = Signal(str, str)  # (uid, error), for tests
     planFinished = Signal(str, str)      # (uid, outcome), for tests
     uiScaleChanged = Signal()
+    imageGenChanged = Signal()
+    imageFinished = Signal(str, str)  # (uid, error)
 
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
@@ -400,7 +462,17 @@ class Backend(QObject):
         self._ui_scale = 1.0
         self._applied_ui_scale = _APPLIED_UI_SCALE
         self.worker.audResult.connect(lambda ok, t: self.errorOccurred.emit(t) if not ok else None)
+        self.worker.comfyStatus.connect(self._on_comfy_status)
+        self.worker.imageDone.connect(self._on_image_done)
+        self.worker.imageFailed.connect(self._on_image_failed)
+        self._image_model = "flux-schnell"
+        self._image_size = "1024"
+        self._image_steps = ig.MODELS["flux-schnell"]["default_steps"]
+        self._image_refine = False
+        self._comfy_online = False
+        self._image_cancel = None
         CHATS.mkdir(parents=True, exist_ok=True)
+        IMAGES.mkdir(parents=True, exist_ok=True)
         self._load_settings()
         self._load_index()
         self.render_timer = QTimer(self)
@@ -498,6 +570,89 @@ class Backend(QObject):
     def _get_ui_scale_presets(self): return list(UI_SCALE_PRESETS)
     uiScalePresets = Property("QVariantList", _get_ui_scale_presets, constant=True)
 
+    @Slot()
+    def restartAndApply(self):
+        """Save ui_scale and relaunch this process so QT_SCALE_FACTOR takes effect."""
+        self._save_settings()
+        test_flags = ("--test-qml", "--test-image", "--test-audio", "--test-dsp", "--test-audacity")
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or any(a in sys.argv for a in test_flags):
+            return
+        exe = sys.executable
+        argv0 = os.path.abspath(sys.argv[0]) if sys.argv else ""
+        if argv0 and (os.path.abspath(exe) == argv0 or os.path.basename(exe) == os.path.basename(sys.argv[0])):
+            args = sys.argv[1:]
+        else:
+            args = list(sys.argv)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("QT_SCALE_FACTOR", str(self._ui_scale))
+        proc = QProcess()
+        proc.setProgram(exe)
+        proc.setArguments(args)
+        proc.setWorkingDirectory(os.getcwd())
+        proc.setProcessEnvironment(env)
+        if not proc.startDetached():
+            self.errorOccurred.emit("Could not restart the application.")
+            return
+        app = QGuiApplication.instance()
+        if app is not None:
+            QTimer.singleShot(0, app.quit)
+
+    def _get_image_model(self): return self._image_model
+    def _set_image_model(self, v):
+        v = v if v in ig.MODELS else "flux-schnell"
+        if v != self._image_model:
+            prev_default = ig.model_info(self._image_model)["default_steps"]
+            self._image_model = v
+            if self._image_steps == prev_default:
+                self._image_steps = ig.model_info(v)["default_steps"]
+            self.imageGenChanged.emit()
+            self._save_settings()
+    imageModel = Property(str, _get_image_model, _set_image_model, notify=imageGenChanged)
+
+    def _get_image_size(self): return self._image_size
+    def _set_image_size(self, v):
+        v = str(v or "1024")
+        if v not in ig.SIZE_PRESETS:
+            w, h = ig.parse_size(v)
+            v = f"{w}x{h}" if w != h else str(w)
+            if v not in ig.SIZE_PRESETS:
+                ig.SIZE_PRESETS  # keep custom as 1024 fallback
+                v = "1024" if v not in ("512", "768", "1024", "1024x768", "768x1024") else v
+        if v != self._image_size:
+            self._image_size = v
+            self.imageGenChanged.emit()
+            self._save_settings()
+    imageSize = Property(str, _get_image_size, _set_image_size, notify=imageGenChanged)
+
+    def _get_image_steps(self): return int(self._image_steps)
+    def _set_image_steps(self, v):
+        v = max(1, min(int(v), 60))
+        if v != self._image_steps:
+            self._image_steps = v
+            self.imageGenChanged.emit()
+            self._save_settings()
+    imageSteps = Property(int, _get_image_steps, _set_image_steps, notify=imageGenChanged)
+
+    def _get_image_refine(self): return self._image_refine
+    def _set_image_refine(self, v):
+        if bool(v) != self._image_refine:
+            self._image_refine = bool(v)
+            self.imageGenChanged.emit()
+            self._save_settings()
+    imageRefine = Property(bool, _get_image_refine, _set_image_refine, notify=imageGenChanged)
+
+    def _get_comfy_online(self): return self._comfy_online
+    comfyOnline = Property(bool, _get_comfy_online, notify=imageGenChanged)
+
+    def _get_image_model_ids(self): return list(ig.MODELS.keys())
+    imageModelIds = Property("QVariantList", _get_image_model_ids, constant=True)
+
+    def _get_image_model_labels(self): return [m["label"] for m in ig.MODELS.values()]
+    imageModelLabels = Property("QVariantList", _get_image_model_labels, constant=True)
+
+    def _get_image_size_presets(self): return list(ig.SIZE_PRESETS)
+    imageSizePresets = Property("QVariantList", _get_image_size_presets, constant=True)
+
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
@@ -517,6 +672,13 @@ class Backend(QObject):
             self._transcribe = bool(s.get("transcribe", False))
             if "ui_scale" in s:
                 self._ui_scale = snap_ui_scale(s.get("ui_scale"))
+            if s.get("image_model") in ig.MODELS:
+                self._image_model = s["image_model"]
+            if s.get("image_size"):
+                self._image_size = str(s["image_size"])
+            if "image_steps" in s:
+                self._image_steps = max(1, min(int(s["image_steps"]), 60))
+            self._image_refine = bool(s.get("image_refine", False))
         except Exception:
             pass
 
@@ -525,7 +687,11 @@ class Backend(QObject):
             DATA.mkdir(parents=True, exist_ok=True)
             SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think,
                                                "transcribe": self._transcribe,
-                                               "ui_scale": self._ui_scale}))
+                                               "ui_scale": self._ui_scale,
+                                               "image_model": self._image_model,
+                                               "image_size": self._image_size,
+                                               "image_steps": self._image_steps,
+                                               "image_refine": self._image_refine}))
         except Exception:
             pass
 
@@ -579,6 +745,7 @@ class Backend(QObject):
 
     @Slot()
     def checkStatus(self):
+        threading.Thread(target=self._poll_comfy, daemon=True, name="comfy-ping").start()
         def done(r):
             ok = r.error() == QNetworkReply.NetworkError.NoError
             ver = ""
@@ -616,6 +783,13 @@ class Backend(QObject):
     def send(self, text):
         text = (text or "").strip()
         if self._busy or not text:
+            return
+        if text.startswith("/image"):
+            prompt = text[6:].strip()
+            if not prompt:
+                self.errorOccurred.emit("Usage: /image <prompt>")
+                return
+            self.generateImage(prompt)
             return
         if not self._current_model:
             self.errorOccurred.emit("No model selected. Is Ollama running?")
@@ -785,6 +959,9 @@ class Backend(QObject):
 
     @Slot()
     def stop(self):
+        if self._image_cancel is not None:
+            self._image_cancel.set()
+            ig.interrupt()
         if self._reply is not None:
             self._aborted = True
             self._reply.abort()
@@ -819,6 +996,8 @@ class Backend(QObject):
             it = items[-1]
             if it["card"].get("state") == "analyzing":
                 it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
+            if it["card"].get("state") == "generating":
+                it["card"] = dict(it["card"], state="error", error="generation was interrupted")
             if it["plan"].get("state") == "running":
                 it["plan"] = dict(it["plan"], state="failed")
         self._chat = c
@@ -838,6 +1017,132 @@ class Backend(QObject):
     @Slot(str)
     def copyText(self, text):
         QGuiApplication.clipboard().setText(text)
+
+    @Slot(str)
+    def openFile(self, path):
+        if path and os.path.isfile(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        else:
+            self.errorOccurred.emit("File not found")
+
+    @Slot(str, str)
+    def saveFileAs(self, src, dest):
+        src = QUrl(src).toLocalFile() if src and "://" in src else src
+        dest = QUrl(dest).toLocalFile() if dest and "://" in dest else dest
+        if not src or not os.path.isfile(src):
+            self.errorOccurred.emit("File not found")
+            return False
+        if not dest:
+            return False
+        try:
+            shutil.copy2(src, dest)
+            return True
+        except Exception as e:
+            self.errorOccurred.emit(f"Could not save the file: {e}")
+            return False
+
+    def _poll_comfy(self):
+        ok = bool(ig.ping().get("ok"))
+        self.worker.comfyStatus.emit(ok)
+
+    def _on_comfy_status(self, ok):
+        if bool(ok) != self._comfy_online:
+            self._comfy_online = bool(ok)
+            self.imageGenChanged.emit()
+
+    @Slot(str)
+    def generateImage(self, prompt):
+        prompt = (prompt or "").strip()
+        if self._busy or not prompt:
+            return
+        if prompt.startswith("/image"):
+            prompt = prompt[6:].strip()
+        if not prompt:
+            self.errorOccurred.emit("Usage: /image <prompt>")
+            return
+        if not self._comfy_online and not ig.ping().get("ok"):
+            self.errorOccurred.emit("ComfyUI is not running. Start the comfyui service and try again.")
+            return
+        self._comfy_online = True
+        self.imageGenChanged.emit()
+        self._ensure_chat()
+        self.msgs.append({"msgRole": "user", "msgText": prompt, "segments": [], "isNew": True})
+        uid = uuid.uuid4().hex[:10]
+        dest = IMAGES / f"{uid}.png"
+        card = {"prompt": prompt, "path": str(dest), "url": QUrl.fromLocalFile(str(dest)).toString(),
+                "model": self._image_model, "label": ig.model_info(self._image_model)["label"],
+                "width": ig.parse_size(self._image_size)[0], "height": ig.parse_size(self._image_size)[1],
+                "steps": int(self._image_steps), "state": "generating", "progress": 0.0,
+                "stage": "Starting", "error": "", "elapsed_s": 0, "seed": 0}
+        self.msgs.append({"msgRole": "assistant", "kind": "image", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True,
+                          "modelName": card["label"]})
+        self._persist()
+        self._set_busy(True)
+        cancel = threading.Event()
+        self._image_cancel = cancel
+        model_id, size, steps = self._image_model, self._image_size, int(self._image_steps)
+        refine = self._image_refine
+        chat_model = self._current_model
+        w = self.worker
+
+        def job():
+            try:
+                used = prompt
+                if refine:
+                    w.progress.emit(uid, 0.02, "Refining the prompt")
+                    used, ok = ig.refine_prompt(prompt, chat_model)
+                    if ok:
+                        i, c = self._card(uid)
+                        if c is not None:
+                            c["prompt"] = used
+                            # card update must happen on GUI thread via signals; stash on result
+                    if cancel.is_set():
+                        raise ig.ComfyError("cancelled")
+                def prog(frac, stage):
+                    w.progress.emit(uid, float(frac), stage)
+                res = ig.generate(used, dest, model=model_id, size=size, steps=steps,
+                                  on_progress=prog, cancel=cancel, unload=True)
+                res["user_prompt"] = prompt
+                w.imageDone.emit(uid, res)
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                if isinstance(e, ig.ComfyOffline):
+                    msg = "ComfyUI is not running. Start the comfyui service and try again."
+                w.imageFailed.emit(uid, msg)
+
+        threading.Thread(target=job, daemon=True, name=f"image-{uid}").start()
+
+    def _on_image_done(self, uid, res):
+        self._image_cancel = None
+        self._set_busy(False)
+        i, c = self._card(uid)
+        fields = {"state": "done", "progress": 1.0, "stage": "Done", "error": "",
+                  "path": res.get("path", ""), "url": QUrl.fromLocalFile(res.get("path", "")).toString(),
+                  "prompt": res.get("prompt") or (c or {}).get("prompt", ""),
+                  "label": res.get("label") or (c or {}).get("label", ""),
+                  "model": res.get("model") or (c or {}).get("model", ""),
+                  "width": res.get("width"), "height": res.get("height"),
+                  "steps": res.get("steps"), "seed": res.get("seed"),
+                  "elapsed_s": res.get("elapsed_s") or 0}
+        if c is not None:
+            c.update(fields)
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+        self.imageFinished.emit(uid, "")
+
+    def _on_image_failed(self, uid, err):
+        self._image_cancel = None
+        self._set_busy(False)
+        if not self._comfy_online or "not running" in (err or ""):
+            self._comfy_online = False
+            self.imageGenChanged.emit()
+        i, c = self._card(uid)
+        if c is not None:
+            c.update(state="error", stage="Failed", error=err or "generation failed")
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+        self.imageFinished.emit(uid, err or "generation failed")
 
     # ---------- audio: attachment and analysis ----------
     @Slot(str, result=bool)
@@ -1410,7 +1715,7 @@ def run_dsp_test():
 
 
 def run_qml_test(grab_dir=None):
-    """Load the QML UI offscreen and grab idle, hover, search and settings frames."""
+    """Load the QML UI offscreen and grab empty, idle, hover, search and settings frames."""
     import tempfile
     global DATA, CHATS, SETTINGS
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1429,11 +1734,7 @@ def run_qml_test(grab_dir=None):
     engine = QQmlApplicationEngine()
     msgs = MessagesModel(app)
     backend = Backend(msgs, app)
-    backend._chats = [
-        {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
-        {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
-        {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
-    ]
+    backend._chats = []
     backend.chatsChanged.emit()
     bind_qml_context(engine, backend, msgs)
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
@@ -1475,9 +1776,12 @@ def run_qml_test(grab_dir=None):
         settings = win.findChild(QObject, "settingsButton")
         search_pop = win.findChild(QObject, "chatSearchPopup")
         settings_pop = win.findChild(QObject, "settingsPopup")
+        send = win.findChild(QObject, "sendButton")
+        empty_clock = win.findChild(QObject, "emptyClock")
         missing = [n for n, o in (("newChatButton", plus), ("searchChatsButton", search),
                                   ("settingsButton", settings), ("chatSearchPopup", search_pop),
-                                  ("settingsPopup", settings_pop)) if o is None]
+                                  ("settingsPopup", settings_pop), ("sendButton", send),
+                                  ("emptyClock", empty_clock)) if o is None]
         if missing:
             result["err"] = "missing QML objects: " + ", ".join(missing)
             app.quit()
@@ -1485,54 +1789,172 @@ def run_qml_test(grab_dir=None):
         for b in (plus, search, settings):
             b.setProperty("previewState", -1)
 
-        def grab_idle():
+        def grab_empty():
             img = win.grabWindow()
-            ok, luma, dest = _save(img, "qml-dark.png")
-            if not _ok_dark(ok, luma, "idle"):
+            ok, luma, dest = _save(img, "qml-dark-empty.png")
+            if not _ok_dark(ok, luma, "empty"):
                 app.quit()
                 return
-            plus.setProperty("previewState", 1)
+            backend._chats = [
+                {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
+                {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
+                {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
+            ]
+            backend.chatsChanged.emit()
 
-            def after_hover():
-                himg = win.grabWindow()
-                hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
-                if not _ok_dark(hok, hluma, "hover"):
+            def grab_idle():
+                img = win.grabWindow()
+                ok, luma, dest = _save(img, "qml-dark.png")
+                if not _ok_dark(ok, luma, "idle"):
                     app.quit()
                     return
-                plus.setProperty("previewState", -1)
-                search_pop.setProperty("previewOpen", True)
+                plus.setProperty("previewState", 1)
 
-                def after_search():
-                    simg = win.grabWindow()
-                    sok, sluma, sdest = _save(simg, "qml-dark-search.png")
-                    if not _ok_dark(sok, sluma, "search"):
+                def after_hover():
+                    himg = win.grabWindow()
+                    hok, hluma, hdest = _save(himg, "qml-dark-hover.png")
+                    if not _ok_dark(hok, hluma, "hover"):
                         app.quit()
                         return
-                    search_pop.setProperty("previewOpen", False)
-                    settings_pop.setProperty("previewOpen", True)
+                    plus.setProperty("previewState", -1)
+                    search_pop.setProperty("previewOpen", True)
 
-                    def after_settings():
-                        gimg = win.grabWindow()
-                        gok, gluma, gdest = _save(gimg, "qml-dark-settings.png")
-                        if not _ok_dark(gok, gluma, "settings"):
+                    def after_search():
+                        simg = win.grabWindow()
+                        sok, sluma, sdest = _save(simg, "qml-dark-search.png")
+                        if not _ok_dark(sok, sluma, "search"):
                             app.quit()
                             return
-                        result["ok"] = True
-                        result["err"] = ""
-                        print(f"[test] qml root={type(win).__name__} "
-                              f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON}", flush=True)
-                        app.quit()
-                    QTimer.singleShot(400, after_settings)
-                QTimer.singleShot(400, after_search)
-            QTimer.singleShot(350, after_hover)
-        QTimer.singleShot(350, grab_idle)
+                        search_pop.setProperty("previewOpen", False)
+                        backend.uiScale = 1.25
+                        settings_pop.setProperty("previewState", 1)
+                        settings_pop.setProperty("previewOpen", True)
+
+                        def after_settings():
+                            gimg = win.grabWindow()
+                            gok, gluma, gdest = _save(gimg, "qml-dark-settings.png")
+                            if not _ok_dark(gok, gluma, "settings"):
+                                app.quit()
+                                return
+                            result["ok"] = True
+                            result["err"] = ""
+                            print(f"[test] qml root={type(win).__name__} "
+                                  f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
+                                  f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON}", flush=True)
+                            app.quit()
+                        QTimer.singleShot(400, after_settings)
+                    QTimer.singleShot(400, after_search)
+                QTimer.singleShot(350, after_hover)
+            QTimer.singleShot(400, grab_idle)
+        QTimer.singleShot(350, grab_empty)
 
     QTimer.singleShot(1500, go)
-    QTimer.singleShot(15000, app.quit)
+    QTimer.singleShot(20000, app.quit)
     app.exec()
     if not result["ok"]:
         print("[test] QML smoke test failed:", result["err"])
     return 0 if result["ok"] else 1
+
+
+
+def run_image_test(grab_dir=None, prompt=None):
+    """Generate a real image through ComfyUI and optionally grab the QML card."""
+    import tempfile
+    prompt = prompt or (
+        "A small ceramic fox figurine sitting on a wooden desk beside a cup of tea, "
+        "soft morning window light, shallow depth of field, photorealistic"
+    )
+    st = ig.ping()
+    print(f"[test] comfy ping ok={st.get('ok')} version={st.get('version') or '-'} "
+          f"err={st.get('error') or '-'}", flush=True)
+    if not st.get("ok"):
+        print("[test] image test failed: ComfyUI is not running")
+        return 1
+    out_dir = Path(grab_dir) if grab_dir else Path(tempfile.gettempdir()) / "ollama-kde-image-test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / "sample-fox.png"
+
+    def prog(frac, stage):
+        print(f"[test] {frac:.2f} {stage}", flush=True)
+
+    t0 = time.time()
+    try:
+        res = ig.generate(prompt, dest, model="flux-schnell", size="1024", steps=4,
+                          seed=42, on_progress=prog, unload=True)
+    except Exception as e:
+        print("[test] image test failed:", e)
+        return 1
+    elapsed = time.time() - t0
+    if not dest.is_file() or dest.stat().st_size < 10000:
+        print("[test] image test failed: output missing or too small")
+        return 1
+    print(f"[test] image ok {dest.stat().st_size} bytes {res['width']}x{res['height']} "
+          f"in {res['elapsed_s']}s (wall {elapsed:.1f}s) seed={res['seed']}", flush=True)
+
+    if not grab_dir:
+        return 0
+
+    global DATA, CHATS, SETTINGS, IMAGES
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
+        os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
+    DATA = Path(tempfile.mkdtemp(prefix="ollama-kde-image-qml-"))
+    CHATS, SETTINGS, IMAGES = DATA / "chats", DATA / "settings.json", DATA / "images"
+    CHATS.mkdir(parents=True, exist_ok=True)
+    IMAGES.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuickControls2 import QQuickStyle
+    apply_dark_theme()
+    app = QGuiApplication(sys.argv[:1])
+    apply_dark_theme(app)
+    app.setApplicationName(APP_ID)
+    QQuickStyle.setStyle(os.environ["QT_QUICK_CONTROLS_STYLE"])
+    engine = QQmlApplicationEngine()
+    msgs = MessagesModel(app)
+    backend = Backend(msgs, app)
+    url = QUrl.fromLocalFile(str(dest)).toString()
+    msgs.append({"msgRole": "user", "msgText": prompt, "segments": [], "isNew": False})
+    msgs.append({"msgRole": "assistant", "kind": "image", "uid": "img1",
+                 "msgText": "", "segments": [], "isNew": False,
+                 "modelName": res["label"],
+                 "card": {"prompt": prompt, "path": str(dest), "url": url,
+                          "model": res["model"], "label": res["label"],
+                          "width": res["width"], "height": res["height"],
+                          "steps": res["steps"], "state": "done", "progress": 1.0,
+                          "stage": "Done", "error": "", "elapsed_s": res["elapsed_s"],
+                          "seed": res["seed"]}})
+    bind_qml_context(engine, backend, msgs)
+    engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
+    result = {"ok": False, "err": "QML did not load"}
+
+    def go():
+        if not engine.rootObjects():
+            app.quit()
+            return
+        win = engine.rootObjects()[0]
+        img = win.grabWindow()
+        dest_grab = out_dir / "qml-dark-image.png"
+        ok = bool(img.save(str(dest_grab)))
+        luma = _image_luma(img)
+        luma_s = f"{luma:.3f}" if luma is not None else "?"
+        print(f"[test] grab qml-dark-image.png: saved={ok} {img.width()}x{img.height()} "
+              f"luma={luma_s} {dest_grab}", flush=True)
+        if not ok:
+            result["err"] = "grab failed"
+        elif luma is not None and luma > 0.45:
+            result["err"] = f"window is not dark (mean luma {luma})"
+        else:
+            result["ok"] = True
+            result["err"] = ""
+        app.quit()
+
+    QTimer.singleShot(1500, go)
+    QTimer.singleShot(8000, app.quit)
+    app.exec()
+    if not result["ok"]:
+        print("[test] image QML grab failed:", result["err"])
+        return 1
+    return 0
 
 
 
@@ -1546,6 +1968,8 @@ def main():
         sys.exit(run_qml_test(_arg("--grab")))
     if "--test-audacity" in sys.argv:
         sys.exit(run_audacity_test())
+    if "--test-image" in sys.argv:
+        sys.exit(run_image_test(_arg("--grab"), prompt=_arg("--prompt")))
     if "--test-backend" in sys.argv:
         i = sys.argv.index("--test-backend")
         prompt = sys.argv[i + 1] if len(sys.argv) > i + 1 else "Answer in one short sentence: what is Ollama?"

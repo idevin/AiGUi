@@ -91,13 +91,21 @@ Rectangle {
                     onClicked: sidebar.chatRequested(modelData.id)
                 }
 
-                Kirigami.PlaceholderMessage {
+                Image {
+                    id: emptyClock
+                    objectName: "emptyClock"
                     anchors.centerIn: parent
-                    width: parent.width - Kirigami.Units.gridUnit * 2
+                    width: Kirigami.Units.gridUnit * 5
+                    height: width
                     visible: chatList.count === 0
-                    text: qsTr("Nothing here yet")
-                    explanation: qsTr("Your conversations will appear here")
-                    icon.name: "view-history"
+                    source: (typeof emptyClockIconPath !== "undefined") ? emptyClockIconPath : ""
+                    sourceSize.width: width * 2
+                    sourceSize.height: height * 2
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    asynchronous: false
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("No conversations yet")
                 }
             }
         }

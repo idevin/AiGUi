@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 QQC2.Popup {
     id: popup
@@ -11,7 +12,7 @@ QQC2.Popup {
 
     modal: true
     focus: true
-    padding: Kirigami.Units.largeSpacing
+    padding: Theme.modalPadding
     closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
     parent: QQC2.Overlay.overlay
     anchors.centerIn: parent
@@ -48,26 +49,29 @@ QQC2.Popup {
     ColumnLayout {
         id: col
         width: popup.availableWidth
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Theme.sectionSpacing
 
         QQC2.Label {
             text: qsTr("Search chats")
             font.weight: Font.DemiBold
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
+            Layout.bottomMargin: Theme.titleSpacing - Theme.sectionSpacing
         }
-        QQC2.TextField {
+        AppTextField {
             id: searchField
             objectName: "chatSearchField"
             Layout.fillWidth: true
+            Layout.preferredHeight: Theme.inputHeight
             placeholderText: qsTr("Filter by name")
-            selectByMouse: true
         }
 
         ListView {
             id: results
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(contentHeight, Kirigami.Units.gridUnit * 18)
+            Layout.topMargin: 2
             clip: true
-            spacing: 2
+            spacing: 4
             boundsBehavior: Flickable.StopAtBounds
             model: backend.chats
 
@@ -78,8 +82,12 @@ QQC2.Popup {
                 visible: popup.matches(modelData.title)
                 height: visible ? implicitHeight : 0
                 highlighted: modelData.id === backend.currentChatId
+                leftPadding: Theme.inputPaddingH
+                rightPadding: Theme.inputPaddingH
+                topPadding: Theme.inputPaddingV
+                bottomPadding: Theme.inputPaddingV
                 contentItem: ColumnLayout {
-                    spacing: 0
+                    spacing: 2
                     QQC2.Label {
                         text: del.modelData.title
                         elide: Text.ElideRight

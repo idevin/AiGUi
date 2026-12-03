@@ -19,8 +19,9 @@ import numpy as np
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aiff", ".aif", ".wma")
 MAX_SECONDS = 15 * 60          # longer files: only the first 15 minutes are analysed
 TEMPO_SECONDS = 120            # tempo/key are estimated on up to 2 minutes
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "ollama-kde"
-DATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "ollama-kde"
+AIGUI_HOME = Path(os.environ.get("AIGUI_HOME") or (Path.home() / "AIGUI"))
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or (AIGUI_HOME / "cache")) / "ollama-kde"
+DATA = Path(os.environ.get("OLLAMA_KDE_DATA") or (AIGUI_HOME / "data"))
 WHISPER_DIRS = [DATA / "whisper", Path("/usr/share/whisper.cpp"), Path("/usr/share/ollama-kde/whisper")]
 KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 

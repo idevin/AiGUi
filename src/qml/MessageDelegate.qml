@@ -22,6 +22,7 @@ Item {
 
     readonly property bool isUser: msgRole === "user"
     readonly property bool isAudio: kind === "audio"
+    readonly property bool isImage: kind === "image"
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
@@ -40,9 +41,12 @@ Item {
     Item {
         id: body
         x: msg.isUser ? msg.width - width - Kirigami.Units.gridUnit : Kirigami.Units.gridUnit
-        width: msg.isAudio ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
+        width: msg.isImage ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 40)
+             : msg.isAudio ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
              : msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
-        implicitHeight: msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0) : msg.isUser ? userBubble.height : assistantCol.implicitHeight
+        implicitHeight: msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
+                      : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
+                      : msg.isUser ? userBubble.height : assistantCol.implicitHeight
 
         // ----- attached audio file -----
         Loader {
@@ -53,10 +57,18 @@ Item {
             sourceComponent: AudioCard { info: msg.card; uid: msg.uid }
         }
 
+        Loader {
+            id: imageCard
+            active: msg.isImage
+            visible: active
+            width: parent.width
+            sourceComponent: ImageCard { info: msg.card; uid: msg.uid }
+        }
+
         // ----- user -----
         Rectangle {
             id: userBubble
-            visible: msg.isUser && !msg.isAudio
+            visible: msg.isUser && !msg.isAudio && !msg.isImage
             width: parent.width
             height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5
@@ -78,7 +90,7 @@ Item {
         // ----- assistant -----
         ColumnLayout {
             id: assistantCol
-            visible: !msg.isUser
+            visible: !msg.isUser && !msg.isImage
             width: parent.width
             spacing: Kirigami.Units.smallSpacing
 

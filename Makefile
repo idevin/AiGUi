@@ -8,20 +8,21 @@ LRELEASE ?= $(firstword $(wildcard /usr/lib/qt6/bin/lrelease) lrelease)
 # Languages with a translation file i18n/ollama-kde_<lang>.ts (none shipped yet; English is the source).
 LANGS ?= $(patsubst i18n/ollama-kde_%.ts,%,$(wildcard i18n/ollama-kde_*.ts))
 
-.PHONY: all install uninstall run test test-audio test-dsp test-qml test-audacity ts qm deb clean
+.PHONY: all install uninstall run test test-audio test-dsp test-qml test-audacity test-image ts qm deb clean
 
 all:
 	@echo "Nothing to build (pure Python + QML). Use: make install | make deb | make run"
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py src/audio_analysis.py src/audacity_bridge.py src/dsp_executor.py $(DESTDIR)$(APPDIR)/
+	install -m 0644 src/app.py src/audio_analysis.py src/audacity_bridge.py src/dsp_executor.py src/image_gen.py $(DESTDIR)$(APPDIR)/
 	install -d $(DESTDIR)$(APPDIR)/i18n
 	for f in i18n/*.qm; do [ -e "$$f" ] && install -m 0644 "$$f" $(DESTDIR)$(APPDIR)/i18n/ || true; done
 	install -m 0644 src/qml/*.qml $(DESTDIR)$(APPDIR)/qml/
+	install -m 0644 src/qml/qmldir $(DESTDIR)$(APPDIR)/qml/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
 	install -d $(DESTDIR)$(APPDIR)/icons
-	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg $(DESTDIR)$(APPDIR)/icons/
+	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg $(DESTDIR)$(APPDIR)/icons/
 	install -D -m 0755 bin/ollama-kde $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	sed -i 's|/usr/share/ollama-kde|$(APPDIR)|' $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	install -D -m 0644 data/ollama-kde.desktop $(DESTDIR)$(PREFIX)/share/applications/ollama-kde.desktop
@@ -51,6 +52,9 @@ test-qml:
 
 test-audacity:
 	python3 src/app.py --test-audacity
+
+test-image:
+	python3 src/app.py --test-image
 
 # Translations: `make ts` refreshes the template i18n/ollama-kde.ts (and any
 # i18n/ollama-kde_<lang>.ts) from the QML/Python sources; `make qm` compiles .qm files.
