@@ -204,7 +204,10 @@ Item {
                         objectName: "attachMenu"
                         // previewState: 1 = force open (tests), 0 = normal.
                         property int previewState: 0
-                        onPreviewStateChanged: if (previewState === 1) open()
+                        onPreviewStateChanged: {
+                            if (previewState === 1) open()
+                            else if (previewState < 0) close()
+                        }
                         parent: QQC2.Overlay.overlay
                         modal: false
                         focus: true

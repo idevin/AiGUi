@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ollama Chat: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import audacity_bridge as aud  # noqa: E402
 import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
+import project_index as pidx  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -59,6 +61,12 @@ ATTACH_FOLDER_ICON = next((p for p in (
     HERE / "icons" / "attach-folder.svg",
     HERE.parent / "data" / "icons" / "attach-folder.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "attach-folder.svg")
+PROJECT_BOT_ICON = next((p for p in (
+    HERE / "icons" / "project-bot.svg",
+    HERE.parent / "data" / "icons" / "project-bot.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "project-bot.svg")
+PROJECT_TINTS = ("#3ce7f0", "#ff6eb6", "#b388ff", "#7dffb3", "#ffd166", "#7ab8ff")
+MAX_PROJECT_STEPS = 6
 VERSION = "0.2.0"
 UI_SCALE_PRESETS = (0.75, 0.90, 1.0, 1.10, 1.25, 1.50, 1.75, 2.0)
 _APPLIED_UI_SCALE = 1.0
@@ -288,6 +296,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("sendStopIconPath", QUrl.fromLocalFile(str(SEND_STOP_ICON)))
     ctx.setContextProperty("attachFileIconPath", QUrl.fromLocalFile(str(ATTACH_FILE_ICON)))
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
+    ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
 
 
 def _image_luma(img):
@@ -318,6 +327,9 @@ class Worker(QObject):
     comfyStatus = Signal(bool)
     imageDone = Signal(str, object)
     imageFailed = Signal(str, str)
+    indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
+    indexDone = Signal(str, object)
+    indexFailed = Signal(str, str)
 
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
@@ -482,9 +494,36 @@ def folder_context_text(card):
     return "\n".join(parts)
 
 
+
+def _chat_project(chat):
+    """Project attached to a chat: explicit field, or a folder card in its messages."""
+    proj = chat.get("project") or {}
+    if proj.get("path"):
+        return {"path": str(proj["path"]), "name": proj.get("name") or Path(str(proj["path"])).name}
+    for m in chat.get("messages") or []:
+        if m.get("kind") == "folder":
+            card = m.get("card") or {}
+            path = card.get("path") or ""
+            if path:
+                return {"path": str(path), "name": card.get("folder") or Path(str(path)).name}
+    return {}
+
+
+def _chat_has_files(chat):
+    for m in chat.get("messages") or []:
+        if m.get("kind") in ("audio", "image"):
+            return True
+    return False
+
+
+def _project_tint(path):
+    h = int(hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:8], 16)
+    return PROJECT_TINTS[h % len(PROJECT_TINTS)]
+
+
 class MessagesModel(QAbstractListModel):
     ROLES = ["msgRole", "msgText", "thinking", "segments", "streaming",
-             "isNew", "errorText", "modelName", "stats", "kind", "card", "plan", "uid"]
+             "isNew", "errorText", "modelName", "stats", "kind", "card", "plan", "uid", "toolLog"]
     BASE = 0x0100 + 1
 
     def __init__(self, parent=None):
@@ -509,6 +548,8 @@ class MessagesModel(QAbstractListModel):
             return it.get("segments") or []
         if name in ("card", "plan"):
             return it.get(name) or {}
+        if name == "toolLog":
+            return it.get("toolLog") or []
         if name == "kind":
             return it.get("kind") or "text"
         if name in ("streaming", "isNew"):
@@ -575,6 +616,7 @@ class Backend(QObject):
     uiScaleChanged = Signal()
     imageGenChanged = Signal()
     imageFinished = Signal(str, str)  # (uid, error)
+    projectIndexChanged = Signal()
 
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
@@ -615,6 +657,19 @@ class Backend(QObject):
         self._image_refine = False
         self._comfy_online = False
         self._image_cancel = None
+        self._indexes = {}
+        self._watchers = {}
+        self._collapsed_projects = set()
+        self._sidebar = []
+        self._embed_pref = ""
+        self._index_status = ""
+        self._agent_steps = 0
+        self._turn_messages = None
+        self._answer_prefix = ""
+        self._project_tools_on = False
+        self.worker.indexProgress.connect(self._on_index_progress)
+        self.worker.indexDone.connect(self._on_index_done)
+        self.worker.indexFailed.connect(self._on_index_failed)
         CHATS.mkdir(parents=True, exist_ok=True)
         IMAGES.mkdir(parents=True, exist_ok=True)
         self._load_settings()
@@ -695,6 +750,65 @@ class Backend(QObject):
 
     def _get_chats(self): return self._chats
     chats = Property("QVariantList", _get_chats, notify=chatsChanged)
+
+    def _get_sidebar(self):
+        if self._sidebar:
+            return self._sidebar
+        if self._chats:
+            return self._build_sidebar(self._chats)
+        return []
+    sidebarRows = Property("QVariantList", _get_sidebar, notify=chatsChanged)
+
+    def _get_has_projects(self):
+        return any(c.get("projectPath") for c in self._chats)
+    hasProjects = Property(bool, _get_has_projects, notify=chatsChanged)
+
+    def _build_sidebar(self, chats):
+        """Flat chat list unless at least one project exists; then Projects / Chats sections."""
+        projects = {}
+        plain = []
+        for c in chats:
+            path = c.get("projectPath") or ""
+            if path:
+                projects.setdefault(path, []).append(c)
+            else:
+                plain.append(c)
+        if not projects:
+            return [dict(c, rowType="chat", nested=False) for c in chats]
+        rows = [{"rowType": "section", "title": "Projects", "id": "section-projects"}]
+        ordered = sorted(projects.items(), key=lambda kv: max(x.get("updated", 0) for x in kv[1]), reverse=True)
+        for path, items in ordered:
+            items = sorted(items, key=lambda x: x.get("updated", 0), reverse=True)
+            expanded = path not in self._collapsed_projects
+            name = items[0].get("projectName") or Path(path).name
+            rows.append({
+                "rowType": "project",
+                "id": "project:" + path,
+                "title": name,
+                "projectPath": path,
+                "projectName": name,
+                "expanded": expanded,
+                "tint": _project_tint(path),
+                "chatCount": len(items),
+            })
+            if expanded:
+                for c in items:
+                    rows.append(dict(c, rowType="chat", nested=True))
+        rows.append({"rowType": "section", "title": "Chats", "id": "section-chats"})
+        for c in plain:
+            rows.append(dict(c, rowType="chat", nested=False))
+        return rows
+
+    @Slot(str)
+    def toggleProject(self, path):
+        if not path:
+            return
+        if path in self._collapsed_projects:
+            self._collapsed_projects.discard(path)
+        else:
+            self._collapsed_projects.add(path)
+        self._sidebar = self._build_sidebar(self._chats)
+        self.chatsChanged.emit()
 
     def _get_cid(self): return self._chat["id"] if self._chat else ""
     currentChatId = Property(str, _get_cid, notify=currentChatIdChanged)
@@ -797,6 +911,56 @@ class Backend(QObject):
     def _get_image_size_presets(self): return list(ig.SIZE_PRESETS)
     imageSizePresets = Property("QVariantList", _get_image_size_presets, constant=True)
 
+    def _get_embed_pref(self):
+        return self._embed_pref or "Auto"
+    def _set_embed_pref(self, v):
+        v = str(v or "")
+        if v in ("Auto", "None"):
+            v = "" if v == "Auto" else "__none__"
+        if v != self._embed_pref:
+            self._embed_pref = v
+            self.projectIndexChanged.emit()
+            self._save_settings()
+    embedModel = Property(str, _get_embed_pref, _set_embed_pref, notify=projectIndexChanged)
+
+    def _get_embed_choices(self):
+        names = pidx.ollama_models()
+        embeds = []
+        for n in names:
+            base = n.split(":")[0]
+            if "embed" in base or base in ("all-minilm",):
+                embeds.append(n)
+        return ["Auto"] + embeds
+    embedModelChoices = Property("QVariantList", _get_embed_choices, notify=projectIndexChanged)
+
+    def _get_index_status(self):
+        proj = self._project_for_chat()
+        if not proj.get("path"):
+            return "No project attached"
+        st = self._index_status or ""
+        model = pidx.pick_embedding_model(self._embed_pref if self._embed_pref != "__none__" else "")
+        if self._embed_pref == "__none__":
+            model = ""
+        mode = f"semantic: {model}" if model else "full-text only"
+        bits = [proj.get("name") or "", st, mode]
+        return " · ".join(b for b in bits if b)
+    projectIndexStatus = Property(str, _get_index_status, notify=projectIndexChanged)
+
+    @Slot()
+    def rebuildProjectIndex(self):
+        proj = self._project_for_chat()
+        path = proj.get("path") or ""
+        if not path or not os.path.isdir(path):
+            self.errorOccurred.emit("No project folder is attached to this chat")
+            return
+        uid = ""
+        uids = self._folder_card_uids(path)
+        if uids:
+            uid = uids[-1]
+        self._index_status = "indexing"
+        self.projectIndexChanged.emit()
+        self._start_project_index(path, uid, rebuild=True)
+
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
@@ -823,6 +987,7 @@ class Backend(QObject):
             if "image_steps" in s:
                 self._image_steps = max(1, min(int(s["image_steps"]), 60))
             self._image_refine = bool(s.get("image_refine", False))
+            self._embed_pref = str(s.get("embed_model") or "")
         except Exception:
             pass
 
@@ -835,7 +1000,8 @@ class Backend(QObject):
                                                "image_model": self._image_model,
                                                "image_size": self._image_size,
                                                "image_steps": self._image_steps,
-                                               "image_refine": self._image_refine}))
+                                               "image_refine": self._image_refine,
+                                               "embed_model": self._embed_pref}))
         except Exception:
             pass
 
@@ -844,13 +1010,18 @@ class Backend(QObject):
         for f in CHATS.glob("*.json"):
             try:
                 c = json.loads(f.read_text())
+                proj = _chat_project(c)
                 chats.append({"id": c["id"], "title": c.get("title") or "Untitled",
                               "updated": c.get("updated", 0),
-                              "when": format_when(c.get("updated", 0))})
+                              "when": format_when(c.get("updated", 0)),
+                              "projectPath": proj.get("path", ""),
+                              "projectName": proj.get("name", ""),
+                              "hasFiles": _chat_has_files(c)})
             except Exception:
                 continue
         chats.sort(key=lambda c: c["updated"], reverse=True)
         self._chats = chats
+        self._sidebar = self._build_sidebar(chats)
         self.chatsChanged.emit()
 
     def _persist(self):
@@ -863,7 +1034,7 @@ class Backend(QObject):
             d = {"role": m["msgRole"], "content": m.get("msgText", ""),
                  "thinking": m.get("thinking", ""), "error": m.get("errorText", ""),
                  "model": m.get("modelName", ""), "stats": m.get("stats", "")}
-            for k in ("kind", "card", "plan", "uid"):
+            for k in ("kind", "card", "plan", "uid", "toolLog"):
                 if m.get(k):
                     d[k] = m[k]
             msgs.append(d)
@@ -949,16 +1120,30 @@ class Backend(QObject):
         system = SYSTEM_AUDIO if has_audio else ""
         if use_tools:
             system = (system + "\n\n" + SYSTEM_TOOLS).strip()
+        proj = self._project_for_chat()
+        project_tools = False
+        if proj.get("path") and os.path.isdir(proj["path"]):
+            system = (system + "\n\n" + self._project_system(proj, text, auto=False)).strip()
+            project_tools = True
         if system:
             history.insert(0, {"role": "system", "content": system})
         self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
                           "streaming": True, "isNew": True, "modelName": self._current_model,
-                          "uid": uuid.uuid4().hex[:10]})
+                          "uid": uuid.uuid4().hex[:10], "toolLog": []})
         self._persist()
         body = {"model": self._current_model, "messages": history, "stream": True,
                 "think": self._think}
+        tools = []
         if use_tools:
-            body["tools"] = aud.ollama_tools()
+            tools.extend(aud.ollama_tools())
+        if project_tools:
+            tools.extend(pidx.PROJECT_TOOLS)
+        if tools:
+            body["tools"] = tools
+        self._agent_steps = 0
+        self._answer_prefix = ""
+        self._project_tools_on = project_tools
+        self._turn_messages = list(history)
         self._start(body)
 
     def _ensure_chat(self):
@@ -980,7 +1165,18 @@ class Backend(QObject):
                                  f"Local analysis report (JSON):\n{aa.compact_report(c['report'])}"})
                 continue
             if kind == "folder":
-                hist.append({"role": "user", "content": folder_context_text(m.get("card") or {})})
+                card = m.get("card") or {}
+                name = card.get("folder") or ""
+                path = card.get("path") or ""
+                state = card.get("indexState") or ""
+                n = card.get("indexedFiles") or card.get("count") or 0
+                note = f'[Attached project folder "{name}", path: {path}'
+                if state == "ready":
+                    note += f", {n} files indexed"
+                elif state == "indexing":
+                    note += ", indexing"
+                note += "]"
+                hist.append({"role": "user", "content": note})
                 continue
             if m["msgRole"] not in ("user", "assistant") or m.get("errorText"):
                 continue
@@ -1054,8 +1250,72 @@ class Backend(QObject):
     def _render(self):
         th, ans = split_think(self._content)
         thinking = (self._thinking + ("\n" if self._thinking and th else "") + th).strip()
+        if self._answer_prefix:
+            ans = (self._answer_prefix + ("\n" if ans else "") + ans).strip()
         self.msgs.update_last(msgText=ans, thinking=thinking, segments=split_segments(ans))
         return ans
+
+    def _project_system(self, proj, query, auto=False):
+        name = proj.get("name") or Path(proj.get("path") or "").name
+        path = proj.get("path") or ""
+        parts = [
+            f'You are a coding assistant for the attached project "{name}".',
+            "You have read-only tools: search_code, read_file, list_dir, find_symbol, callers_of, grep.",
+            "Use them to inspect the project before answering questions about the code.",
+            "Do not invent files, symbols or behavior that the tools did not show.",
+            "Answer in the user's language. Paths you mention must be relative to the project root.",
+        ]
+        try:
+            idx = self._get_index(path)
+            repo = idx.repo_map()
+        except Exception:
+            repo = ""
+        if repo:
+            parts.append("Repository map (important symbols):\n" + repo)
+        if auto and query:
+            try:
+                idx = self._get_index(path)
+                hits = idx.search(query, limit=5)
+            except Exception:
+                hits = []
+            if hits:
+                blocks = []
+                for h in hits:
+                    snippet = h.get("text") or ""
+                    if len(snippet) > 1600:
+                        snippet = snippet[:1600] + "\n…"
+                    label = f"{h.get('rel')}:{h.get('start')}-{h.get('end')}"
+                    blocks.append(f"### {label}\n{snippet}")
+                parts.append("Relevant code retrieved for this question:\n" + "\n\n".join(blocks))
+        return "\n\n".join(parts)
+
+    def _append_tool_log(self, entries):
+        if not self.msgs.items or not entries:
+            return
+        log = list(self.msgs.items[-1].get("toolLog") or [])
+        log.extend(entries)
+        self.msgs.update_last(toolLog=log)
+
+    def _run_project_tool_calls(self, calls):
+        proj = self._project_for_chat()
+        path = proj.get("path") or ""
+        if not path:
+            return []
+        idx = self._get_index(path)
+        tools = pidx.ProjectTools(idx)
+        results = []
+        for name, args in calls:
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            out = tools.run(name, args or {})
+            summary = ""
+            if isinstance(args, dict):
+                summary = str(args.get("query") or args.get("name") or args.get("pattern") or args.get("path") or "")
+            results.append({"name": name, "summary": summary, "result": out})
+        return results
 
     def _on_finished(self):
         r = self.sender()
@@ -1081,6 +1341,49 @@ class Backend(QObject):
         if err and "tools" in err.lower() and "tools" in (self._body or {}):
             body = dict(self._body)
             body.pop("tools", None)
+            if self._project_tools_on:
+                # Model cannot call tools: fall back to automatic retrieval.
+                proj = self._project_for_chat()
+                query = ""
+                for m in reversed(self.msgs.items):
+                    if m.get("msgRole") == "user" and (m.get("kind") or "text") == "text" and m.get("msgText"):
+                        query = m["msgText"]
+                        break
+                if proj.get("path"):
+                    msgs = list(body.get("messages") or [])
+                    extra = self._project_system(proj, query, auto=True)
+                    if msgs and msgs[0].get("role") == "system":
+                        msgs[0] = dict(msgs[0], content=(msgs[0].get("content") or "") + "\n\n" + extra)
+                    else:
+                        msgs.insert(0, {"role": "system", "content": extra})
+                    body["messages"] = msgs
+                self._project_tools_on = False
+            self._start(body)
+            return
+        project_calls = [(n, a) for n, a in self._tool_calls if n in pidx.PROJECT_TOOL_NAMES]
+        if project_calls and not self._aborted and not err and self._agent_steps < MAX_PROJECT_STEPS:
+            self._agent_steps += 1
+            results = self._run_project_tool_calls(project_calls)
+            self._append_tool_log([
+                {"name": r["name"], "summary": r["summary"], "result": (r["result"] or "")[:4000]}
+                for r in results
+            ])
+            assistant_msg = {"role": "assistant", "content": self._content or "",
+                             "tool_calls": [{"type": "function",
+                                             "function": {"name": n, "arguments": a if isinstance(a, dict) else {}}}
+                                            for n, a in project_calls]}
+            convo = list(self._turn_messages or (self._body or {}).get("messages") or [])
+            convo.append(assistant_msg)
+            for r in results:
+                content = r["result"] or ""
+                if len(content) > 3500:
+                    content = content[:3500] + "\n[tool output truncated]"
+                convo.append({"role": "tool", "tool_name": r["name"], "content": content})
+            self._turn_messages = convo
+            if self._content.strip():
+                self._answer_prefix = ((self._answer_prefix + "\n") if self._answer_prefix else "") + self._content.strip()
+            body = dict(self._body or {})
+            body["messages"] = convo
             self._start(body)
             return
         self.render_timer.stop()
@@ -1120,6 +1423,7 @@ class Backend(QObject):
         self._chat = None
         self.msgs.reset([])
         self.currentChatIdChanged.emit()
+        self._sync_project_watcher()
 
     @Slot(str)
     def openChat(self, cid):
@@ -1139,7 +1443,8 @@ class Backend(QObject):
                           "segments": split_segments(m.get("content", "")) if m.get("role") == "assistant" else [],
                           "streaming": False, "isNew": False,
                           "kind": m.get("kind", "text"), "card": m.get("card") or {},
-                          "plan": m.get("plan") or {}, "uid": m.get("uid", "")})
+                          "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
+                          "toolLog": m.get("toolLog") or []})
             it = items[-1]
             if it["card"].get("state") == "analyzing":
                 it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
@@ -1150,6 +1455,18 @@ class Backend(QObject):
         self._chat = c
         self.msgs.reset(items)
         self.currentChatIdChanged.emit()
+        proj = _chat_project(c)
+        if proj.get("path"):
+            self._chat["project"] = proj
+            # refresh index in background if the folder is still there
+            uid = ""
+            for m in items:
+                if m.get("kind") == "folder" and m.get("uid"):
+                    uid = m["uid"]
+                    break
+            if os.path.isdir(proj["path"]):
+                self._start_project_index(proj["path"], uid, rebuild=False)
+        self._sync_project_watcher()
 
     @Slot(str)
     def deleteChat(self, cid):
@@ -1325,44 +1642,153 @@ class Backend(QObject):
 
     @Slot(str, result=bool)
     def attachFolder(self, url):
+        """Attach a folder as a project and build its local index in the background."""
         path = _local_path(url)
         if not path or not os.path.isdir(path):
             self.errorOccurred.emit(f"Folder not found: {url}")
             return False
-        root = Path(path)
-        supported = collect_folder_files(root)
-        kept, skipped = apply_folder_limits(supported)
-        if not kept:
-            self.errorOccurred.emit(
-                f'No supported files in "{root.name}". Supported: audio, text, code and images.')
-            return False
-        note = ""
-        if skipped:
-            note = (f"Folder limit reached: attached {len(kept)} of {len(supported)} supported files "
-                    f"(limit {FOLDER_MAX_FILES} files and {FOLDER_MAX_TOTAL_BYTES // (1024 * 1024)} MB).")
-            self.noticeOccurred.emit(note)
-        stored = []
-        for item in kept:
-            entry = dict(item)
-            if item["kind"] == "text":
-                content, truncated = _read_text_snippet(item["path"])
-                entry["content"] = content
-                entry["truncated"] = truncated
-            stored.append(entry)
+        root = Path(path).resolve()
         self._ensure_chat()
         uid = uuid.uuid4().hex[:10]
         card = {
             "folder": root.name or str(root),
             "path": str(root),
-            "files": stored,
-            "count": len(stored),
-            "skipped": skipped,
-            "note": note,
+            "files": [],
+            "count": 0,
+            "indexState": "indexing",
+            "indexDone": 0,
+            "indexTotal": 0,
+            "indexedFiles": 0,
+            "note": "",
         }
+        self._chat["project"] = {"path": str(root), "name": root.name or str(root)}
         self.msgs.append({"msgRole": "user", "kind": "folder", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
+        self._start_project_index(str(root), uid, rebuild=False)
+        self._sync_project_watcher()
         return True
+
+    def _project_for_chat(self):
+        if not self._chat:
+            return {}
+        return _chat_project(self._chat)
+
+    def _get_index(self, root):
+        key = str(Path(root).resolve())
+        idx = self._indexes.get(key)
+        if idx is None:
+            model = pidx.pick_embedding_model(self._embed_pref)
+            idx = pidx.ProjectIndex(key, DATA, embed_model=model)
+            self._indexes[key] = idx
+        else:
+            idx.embed_model = pidx.pick_embedding_model(self._embed_pref)
+        return idx
+
+    def _start_project_index(self, root, uid, rebuild=False):
+        root = str(Path(root).resolve())
+        w = self.worker
+
+        def job():
+            try:
+                idx = self._get_index(root)
+                if rebuild:
+                    idx.cancel()
+                def progress(done, total, stage):
+                    w.indexProgress.emit(uid or "", int(done), int(total), str(stage))
+                stats = idx.index(progress=progress, embed=bool(idx.embed_model))
+                stats["root"] = root
+                stats["uid"] = uid or ""
+                w.indexDone.emit(uid or "", stats)
+            except Exception as e:
+                w.indexFailed.emit(uid or "", str(e) or e.__class__.__name__)
+
+        threading.Thread(target=job, daemon=True, name="project-index").start()
+
+    def _folder_card_uids(self, root):
+        root = str(Path(root).resolve())
+        uids = []
+        for m in self.msgs.items:
+            if m.get("kind") != "folder":
+                continue
+            card = m.get("card") or {}
+            try:
+                same = str(Path(card.get("path") or "").resolve()) == root
+            except Exception:
+                same = False
+            if same and m.get("uid"):
+                uids.append(m["uid"])
+        return uids
+
+    def _set_folder_index_fields(self, root, **fields):
+        for uid in self._folder_card_uids(root):
+            i = self.msgs.row_of(uid)
+            if i < 0:
+                continue
+            card = dict(self.msgs.items[i].get("card") or {})
+            card.update(fields)
+            self.msgs.update_uid(uid, card=card)
+
+    def _on_index_progress(self, uid, done, total, stage):
+        root = ""
+        if uid:
+            i = self.msgs.row_of(uid)
+            if i >= 0:
+                root = (self.msgs.items[i].get("card") or {}).get("path") or ""
+        if not root:
+            proj = self._project_for_chat()
+            root = proj.get("path") or ""
+        if not root:
+            return
+        self._set_folder_index_fields(root, indexState="indexing", indexDone=int(done),
+                                      indexTotal=int(total), indexStage=stage)
+        self._index_status = f"indexing {done}/{total}"
+        self.projectIndexChanged.emit()
+
+    def _on_index_done(self, uid, stats):
+        stats = stats or {}
+        root = stats.get("root") or ""
+        files = int(stats.get("files") or 0)
+        if root:
+            self._set_folder_index_fields(
+                root, indexState="ready", indexedFiles=files, count=files,
+                indexDone=files, indexTotal=files,
+                note="")
+        self._index_status = f"{files} files indexed"
+        self.projectIndexChanged.emit()
+        self._persist()
+
+    def _on_index_failed(self, uid, err):
+        if uid:
+            i = self.msgs.row_of(uid)
+            if i >= 0:
+                card = dict(self.msgs.items[i].get("card") or {})
+                card["indexState"] = "error"
+                card["note"] = err
+                self.msgs.update_uid(uid, card=card)
+        self._index_status = "index error"
+        self.projectIndexChanged.emit()
+        self.errorOccurred.emit(f"Could not index the project: {err}")
+
+    def _sync_project_watcher(self):
+        proj = self._project_for_chat()
+        path = proj.get("path") or ""
+        # stop watchers for other projects
+        for key, watcher in list(self._watchers.items()):
+            if key != path:
+                watcher.stop()
+                self._watchers.pop(key, None)
+        if not path or not os.path.isdir(path):
+            return
+        if path in self._watchers:
+            return
+        try:
+            idx = self._get_index(path)
+        except Exception:
+            return
+        watcher = pidx.ProjectWatcher(idx)
+        if watcher.start():
+            self._watchers[path] = watcher
 
     def _run_analysis(self, uid, path, asr):
         chat_id = self._chat["id"] if self._chat else ""
@@ -2045,13 +2471,65 @@ def run_qml_test(grab_dir=None):
                                 if not _ok_dark(aok, aluma, "attach"):
                                     app.quit()
                                     return
-                                result["ok"] = True
-                                result["err"] = ""
-                                print(f"[test] qml root={type(win).__name__} "
-                                      f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
-                                      f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
-                                      f"attach={ATTACH_FILE_ICON}", flush=True)
-                                app.quit()
+                                attach_menu.setProperty("previewState", -1)
+                                # Default sidebar: plain chats, no section headers.
+                                backend._chats = [
+                                    {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
+                                    {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
+                                    {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
+                                ]
+                                backend._sidebar = backend._build_sidebar(backend._chats)
+                                backend.chatsChanged.emit()
+
+                                def grab_sidebar_default():
+                                    dimg = win.grabWindow()
+                                    dok, dluma, ddest = _save(dimg, "qml-dark-sidebar-default.png")
+                                    if not _ok_dark(dok, dluma, "sidebar-default"):
+                                        app.quit()
+                                        return
+                                    backend._chats = [
+                                        {"id": "p1", "title": "Where is the ComfyUI client?", "when": "8 Dec 02:40",
+                                         "updated": 5, "projectPath": "/home/id/AIGUI/repo", "projectName": "repo"},
+                                        {"id": "p2", "title": "Index the project", "when": "8 Dec 02:10",
+                                         "updated": 4, "projectPath": "/home/id/AIGUI/repo", "projectName": "repo"},
+                                        {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
+                                        {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
+                                    ]
+                                    backend._sidebar = backend._build_sidebar(backend._chats)
+                                    backend.chatsChanged.emit()
+                                    backend.msgs.reset([
+                                        {"msgRole": "user", "kind": "folder", "uid": "fold1", "msgText": "",
+                                         "segments": [], "isNew": False,
+                                         "card": {"folder": "repo", "path": "/home/id/AIGUI/repo",
+                                                  "indexState": "indexing", "indexDone": 120, "indexTotal": 800,
+                                                  "indexedFiles": 0, "count": 0, "files": []}},
+                                        {"msgRole": "assistant", "kind": "text", "uid": "ans1",
+                                         "msgText": "The ComfyUI client is in src/image_gen.py.",
+                                         "thinking": "", "segments": split_segments("The ComfyUI client is in src/image_gen.py."),
+                                         "streaming": False, "isNew": False, "modelName": "qwen3:8b",
+                                         "toolLog": [
+                                             {"name": "search_code", "summary": "ComfyUI client",
+                                              "result": "src/image_gen.py:231-293 [generate]"},
+                                             {"name": "read_file", "summary": "src/image_gen.py",
+                                              "result": "def generate(...)"},
+                                         ]},
+                                    ])
+
+                                    def grab_sidebar_split():
+                                        simg = win.grabWindow()
+                                        sok, sluma, sdest = _save(simg, "qml-dark-sidebar-projects.png")
+                                        if not _ok_dark(sok, sluma, "sidebar-projects"):
+                                            app.quit()
+                                            return
+                                        result["ok"] = True
+                                        result["err"] = ""
+                                        print(f"[test] qml root={type(win).__name__} "
+                                              f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
+                                              f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
+                                              f"attach={ATTACH_FILE_ICON}", flush=True)
+                                        app.quit()
+                                    QTimer.singleShot(500, grab_sidebar_split)
+                                QTimer.singleShot(400, grab_sidebar_default)
                             QTimer.singleShot(400, after_attach)
                         QTimer.singleShot(400, after_settings)
                     QTimer.singleShot(400, after_search)
@@ -2060,7 +2538,7 @@ def run_qml_test(grab_dir=None):
         QTimer.singleShot(350, grab_empty)
 
     QTimer.singleShot(1500, go)
-    QTimer.singleShot(20000, app.quit)
+    QTimer.singleShot(35000, app.quit)
     app.exec()
     if not result["ok"]:
         print("[test] QML smoke test failed:", result["err"])
@@ -2170,90 +2648,150 @@ def run_image_test(grab_dir=None, prompt=None):
 
 
 def run_folder_test():
-    """Attach a temporary folder and check the chip data, limits and model context."""
+    """Attach a folder as a project and check indexing, sidebar grouping and sandbox."""
     import tempfile
     global DATA, CHATS, SETTINGS
     tmp = Path(tempfile.mkdtemp(prefix="aigui-folder-src-"))
     (tmp / "a-notes.md").write_text("# Notes\nhello folder\n", encoding="utf-8")
     (tmp / "src").mkdir()
-    (tmp / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp / "src" / "main.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
     (tmp / ".hidden").mkdir()
     (tmp / ".hidden" / "secret.txt").write_text("nope\n", encoding="utf-8")
-    (tmp / ".dotfile").write_text("nope\n", encoding="utf-8")
     (tmp / "blob.bin").write_bytes(b"\x00\x01\x02binary")
-    (tmp / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
-    many = tmp / "many"
-    many.mkdir()
-    for i in range(60):
-        (many / f"f{i:02d}.txt").write_text(f"file {i}\n", encoding="utf-8")
 
     fails = []
-    found = collect_folder_files(tmp)
-    rels = [f["rel"] for f in found]
-    print("[test] supported:", ", ".join(rels))
-    for bad in (".dotfile", ".hidden/secret.txt", "blob.bin"):
-        if bad in rels:
-            fails.append(f"should skip {bad}")
-    for good in ("a-notes.md", "src/main.py", "pic.png"):
-        if good not in rels:
-            fails.append(f"missing {good}")
-
-    kept, skipped = apply_folder_limits(found)
-    if len(kept) != FOLDER_MAX_FILES:
-        fails.append(f"limit kept {len(kept)} expected {FOLDER_MAX_FILES}")
-    if skipped != len(found) - len(kept):
-        fails.append("skipped count mismatch")
-
     DATA = Path(tempfile.mkdtemp(prefix="aigui-folder-data-"))
     CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
     CHATS.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtCore import QEventLoop
     from PySide6.QtGui import QGuiApplication as _QGA
     app = _QGA.instance() or _QGA([])
     msgs = MessagesModel(app)
     backend = Backend(msgs, app)
-    notices = []
-    errors = []
-    backend.noticeOccurred.connect(lambda m: notices.append(m))
-    backend.errorOccurred.connect(lambda m: errors.append(m))
+    done = []
+    backend.worker.indexDone.connect(lambda uid, stats: done.append(stats))
+    backend.worker.indexFailed.connect(lambda uid, err: done.append({"error": err}))
 
     ok = backend.attachFolder(str(tmp))
     if not ok:
         fails.append("attachFolder returned false")
+    loop = QEventLoop()
+    if not done:
+        backend.worker.indexDone.connect(lambda *_: loop.quit())
+        backend.worker.indexFailed.connect(lambda *_: loop.quit())
+        QTimer.singleShot(15000, loop.quit)
+        loop.exec()
+    if not done:
+        fails.append("index did not finish")
+    else:
+        stats = done[-1]
+        print("[test] index:", {k: stats.get(k) for k in ("files", "symbols", "chunks", "error")})
+        if stats.get("error"):
+            fails.append(stats["error"])
+        if int(stats.get("files") or 0) < 2:
+            fails.append(f"indexed files {stats.get('files')}")
+    proj = (backend._chat or {}).get("project") or {}
+    if Path(proj.get("path") or "").resolve() != tmp.resolve():
+        fails.append(f"project not stored: {proj}")
+    if not backend.hasProjects:
+        fails.append("hasProjects is false")
+    types = [r.get("rowType") for r in backend.sidebarRows]
+    print("[test] sidebar:", types)
+    if "section" not in types or "project" not in types:
+        fails.append(f"sidebar not split: {types}")
+
     folder_msgs = [m for m in msgs.items if m.get("kind") == "folder"]
     if len(folder_msgs) != 1:
         fails.append(f"folder messages {len(folder_msgs)}")
     else:
         card = folder_msgs[0].get("card") or {}
-        chip = f"{card.get('folder')} · {card.get('count')} files"
-        print("[test] chip:", chip)
-        if card.get("count") != FOLDER_MAX_FILES:
-            fails.append(f"chip count {card.get('count')}")
-        if not notices:
-            fails.append("no limit notice")
-        else:
-            print("[test] notice:", notices[-1])
-        hist, _ = backend._history()
-        ctx = "\n".join(h["content"] for h in hist)
-        if "hello folder" not in ctx:
-            fails.append("text content missing from context")
-        if ".hidden" in ctx or "blob.bin" in ctx:
-            fails.append("skipped files leaked into context")
-        print("[test] context chars:", len(ctx))
+        print("[test] chip state:", card.get("indexState"), "indexed", card.get("indexedFiles"))
+        if card.get("indexState") != "ready":
+            fails.append(f"indexState {card.get('indexState')}")
+    hist, _ = backend._history()
+    ctx = "\n".join(h["content"] for h in hist)
+    if "Attached project folder" not in ctx:
+        fails.append("project note missing from context")
+    if "hello folder" in ctx:
+        fails.append("raw folder contents still injected")
 
-    empty = Path(tempfile.mkdtemp(prefix="aigui-folder-empty-"))
-    (empty / "x.bin").write_bytes(b"\x00\x00")
-    if backend.attachFolder(str(empty)):
-        fails.append("empty/unsupported folder was attached")
-    if not errors:
-        fails.append("no message for unsupported folder")
-    else:
-        print("[test] unsupported:", errors[-1])
+    idx = backend._get_index(str(tmp))
+    tools = pidx.ProjectTools(idx)
+    outside = tools.run("read_file", {"path": "../../etc/passwd"})
+    if "outside" not in outside.lower() and "error" not in outside.lower():
+        fails.append(f"sandbox failed: {outside[:120]}")
+    hits = idx.search("greet", 3)
+    if not any("main.py" in (h.get("rel") or "") for h in hits):
+        fails.append("search did not find greet in src/main.py")
+
+    # default sidebar: chats without a project stay a plain list
+    backend.newChat()
+    backend._chat = {"id": "plain1", "title": "Plain chat", "created": time.time(), "messages": [
+        {"role": "user", "content": "hello"}
+    ]}
+    backend._persist()
+    # remove project chats from index view by deleting project chat files? keep both and check builder
+    plain_only = [c for c in backend._chats if not c.get("projectPath")]
+    rows = backend._build_sidebar(plain_only)
+    if any(r.get("rowType") == "section" for r in rows):
+        fails.append("plain chats unexpectedly split")
+    print("[test] plain sidebar:", [r.get("rowType") for r in rows])
 
     if fails:
         print("[test] folder test failed:", "; ".join(fails))
         return 1
     print("[test] folder attach ok")
     return 0
+
+
+
+def run_index_test():
+    """Index a temp project and the AiGUi repo; check symbols, search, tools and sandbox."""
+    import tempfile
+    fails = []
+    tmp = Path(tempfile.mkdtemp(prefix="aigui-index-src-"))
+    (tmp / "app.py").write_text(
+        "def comfy_client():\n    return 'comfy'\n\n"
+        "def main():\n    return comfy_client()\n", encoding="utf-8")
+    (tmp / "util.js").write_text("export function helper() { return 1 }\n", encoding="utf-8")
+    data = Path(tempfile.mkdtemp(prefix="aigui-index-data-"))
+    idx = pidx.ProjectIndex(tmp, data, embed_model="")
+    st = idx.index(embed=False)
+    print("[test] temp index:", st)
+    if st["files"] < 2:
+        fails.append("temp files")
+    sym = pidx.ProjectTools(idx).run("find_symbol", {"name": "comfy_client"})
+    print("[test] symbol:", sym.splitlines()[0] if sym else "")
+    if "comfy_client" not in sym:
+        fails.append("symbol comfy_client missing")
+    callers = pidx.ProjectTools(idx).run("callers_of", {"name": "comfy_client"})
+    print("[test] callers:", callers.replace("\n", " | ")[:200])
+    denied = pidx.ProjectTools(idx).run("read_file", {"path": "../etc/passwd"})
+    if "outside" not in denied.lower():
+        fails.append(f"sandbox: {denied[:160]}")
+
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / "src" / "app.py").exists():
+        cand = Path("/home/id/AIGUI/repo")
+        repo = cand if (cand / "src" / "app.py").exists() else Path(__file__).resolve().parent
+    rdata = Path(tempfile.mkdtemp(prefix="aigui-index-repo-"))
+    ridx = pidx.ProjectIndex(repo, rdata, embed_model="")
+    rst = ridx.index(embed=False)
+    print("[test] repo index:", rst)
+    hits = ridx.search("ComfyUI client", 5)
+    print("[test] search:", [(h.get("rel"), h.get("start")) for h in hits])
+    if not any("image_gen" in (h.get("rel") or "") for h in hits):
+        fails.append("search missed image_gen")
+    tools = pidx.ProjectTools(ridx)
+    found = tools.run("find_symbol", {"name": "attachFolder"})
+    if "attachFolder" not in found:
+        fails.append("attachFolder symbol missing")
+    if fails:
+        print("[test] index test failed:", "; ".join(fails))
+        return 1
+    print("[test] index ok")
+    return 0
+
 
 
 def main():
@@ -2268,8 +2806,8 @@ def main():
         sys.exit(run_audacity_test())
     if "--test-image" in sys.argv:
         sys.exit(run_image_test(_arg("--grab"), prompt=_arg("--prompt")))
-    if "--test-folder" in sys.argv:
-        sys.exit(run_folder_test())
+    if "--test-folder" in sys.argv or "--test-index" in sys.argv:
+        sys.exit(run_index_test() if "--test-index" in sys.argv else run_folder_test())
     if "--test-backend" in sys.argv:
         i = sys.argv.index("--test-backend")
         prompt = sys.argv[i + 1] if len(sys.argv) > i + 1 else "Answer in one short sentence: what is Ollama?"

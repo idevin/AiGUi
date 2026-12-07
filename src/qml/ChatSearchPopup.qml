@@ -39,11 +39,13 @@ QQC2.Popup {
     }
     QQC2.Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
 
-    function matches(title) {
+    function matches(title, projectName) {
         const q = searchField.text.trim().toLowerCase()
         if (!q)
             return true
-        return (title || "").toLowerCase().indexOf(q) !== -1
+        if ((title || "").toLowerCase().indexOf(q) !== -1)
+            return true
+        return (projectName || "").toLowerCase().indexOf(q) !== -1
     }
 
     ColumnLayout {
@@ -79,7 +81,7 @@ QQC2.Popup {
                 id: del
                 required property var modelData
                 width: ListView.view.width
-                visible: popup.matches(modelData.title)
+                visible: popup.matches(modelData.title, modelData.projectName)
                 height: visible ? implicitHeight : 0
                 highlighted: modelData.id === backend.currentChatId
                 leftPadding: Theme.inputPaddingH
@@ -118,7 +120,7 @@ QQC2.Popup {
                     if (!q)
                         return false
                     for (let i = 0; i < backend.chats.length; ++i)
-                        if (popup.matches(backend.chats[i].title))
+                        if (popup.matches(backend.chats[i].title, backend.chats[i].projectName))
                             return false
                     return true
                 }

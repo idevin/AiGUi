@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- 2D anime project badge: cute bot face, white core, cyan glow left, pink glow right. -->
+  <defs>
+    <linearGradient id="face" x1="16" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#f3f6ff"/>
+      <stop offset="1" stop-color="#e4e9f4"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="8" y1="10" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3ce7f0"/>
+      <stop offset="1" stop-color="#ff6eb6"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.2" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- antenna -->
+  <path d="M32 6.5 V13" stroke="#d7deea" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="32" cy="5.6" r="2.5" fill="#ff6eb6"/>
+  <circle cx="31.2" cy="4.9" r="0.8" fill="#ffffff" opacity="0.85"/>
+
+  <!-- glow rim -->
+  <g filter="url(#softGlow)">
+    <rect x="9.2" y="13.2" width="45.6" height="42" rx="16" fill="none" stroke="#3ce7f0" stroke-width="2.2" opacity="0.85" transform="translate(-0.8,0)"/>
+    <rect x="9.2" y="13.2" width="45.6" height="42" rx="16" fill="none" stroke="#ff6eb6" stroke-width="2.2" opacity="0.8" transform="translate(0.8,0)"/>
+  </g>
+
+  <!-- badge -->
+  <rect x="10" y="14" width="44" height="40" rx="15.5" fill="url(#face)"/>
+  <rect x="10" y="14" width="44" height="40" rx="15.5" fill="none" stroke="url(#rim)" stroke-width="1.6"/>
+
+  <!-- side fins -->
+  <path d="M10.2 30c-3.2 1.2-3.4 7.2 0 8.6" stroke="#3ce7f0" stroke-width="2" stroke-linecap="round"/>
+  <path d="M53.8 30c3.2 1.2 3.4 7.2 0 8.6" stroke="#ff6eb6" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- eyes -->
+  <ellipse cx="24.2" cy="33.2" rx="4.3" ry="5.2" fill="#1b2433"/>
+  <ellipse cx="39.8" cy="33.2" rx="4.3" ry="5.2" fill="#1b2433"/>
+  <circle cx="25.6" cy="31.4" r="1.7" fill="#ffffff"/>
+  <circle cx="41.2" cy="31.4" r="1.7" fill="#ffffff"/>
+  <circle cx="23.1" cy="35.2" r="0.9" fill="#3ce7f0"/>
+  <circle cx="38.7" cy="35.2" r="0.9" fill="#ff6eb6"/>
+
+  <!-- blush -->
+  <ellipse cx="18.6" cy="39.4" rx="2.6" ry="1.4" fill="#ff6eb6" opacity="0.55"/>
+  <ellipse cx="45.4" cy="39.4" rx="2.6" ry="1.4" fill="#3ce7f0" opacity="0.45"/>
+
+  <!-- smile -->
+  <path d="M27.4 42.6c1.6 2.3 7.6 2.3 9.2 0" stroke="#2a3344" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

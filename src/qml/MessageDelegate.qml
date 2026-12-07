@@ -19,6 +19,7 @@ Item {
     required property var card
     required property var plan
     required property string uid
+    required property var toolLog
 
     readonly property bool isUser: msgRole === "user"
     readonly property bool isAudio: kind === "audio"
@@ -203,6 +204,61 @@ Item {
                         color: Kirigami.Theme.disabledTextColor
                         font.italic: true
                         font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    }
+                }
+            }
+
+            // ----- project tool calls -----
+            ColumnLayout {
+                id: toolLogBox
+                visible: msg.toolLog && msg.toolLog.length > 0
+                Layout.fillWidth: true
+                spacing: 2
+                Repeater {
+                    model: msg.toolLog || []
+                    delegate: ColumnLayout {
+                        id: toolLine
+                        required property var modelData
+                        property bool expanded: false
+                        Layout.fillWidth: true
+                        spacing: 2
+                        QQC2.AbstractButton {
+                            Layout.fillWidth: true
+                            hoverEnabled: true
+                            onClicked: toolLine.expanded = !toolLine.expanded
+                            contentItem: RowLayout {
+                                spacing: 6
+                                Kirigami.Icon {
+                                    source: "arrow-right"
+                                    implicitWidth: 12
+                                    implicitHeight: 12
+                                    rotation: toolLine.expanded ? 90 : 0
+                                    opacity: 0.65
+                                }
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    text: {
+                                        const name = toolLine.modelData.name || "tool"
+                                        const summary = toolLine.modelData.summary || ""
+                                        return summary ? (name + " · " + summary) : name
+                                    }
+                                    elide: Text.ElideRight
+                                    opacity: 0.72
+                                    font: Kirigami.Theme.smallFont
+                                }
+                            }
+                        }
+                        TextEdit {
+                            visible: toolLine.expanded
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 18
+                            text: toolLine.modelData.result || ""
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.Wrap
+                            color: Kirigami.Theme.disabledTextColor
+                            font: Kirigami.Theme.smallFont
+                        }
                     }
                 }
             }

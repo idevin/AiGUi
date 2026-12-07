@@ -42,14 +42,26 @@ Rectangle {
             }
             QQC2.Label {
                 Layout.fillWidth: true
-                text: chip.folderName + " · " + chip.count + (chip.count === 1 ? qsTr(" file") : qsTr(" files"))
+                text: {
+                    const state = (chip.info && chip.info.indexState) ? chip.info.indexState : ""
+                    const done = (chip.info && chip.info.indexDone) ? chip.info.indexDone : 0
+                    const total = (chip.info && chip.info.indexTotal) ? chip.info.indexTotal : 0
+                    const indexed = (chip.info && chip.info.indexedFiles) ? chip.info.indexedFiles : chip.count
+                    if (state === "indexing")
+                        return chip.folderName + " · " + qsTr("indexing") + " " + done + "/" + total
+                    if (state === "error")
+                        return chip.folderName + " · " + qsTr("index failed")
+                    if (state === "ready")
+                        return chip.folderName + " · " + indexed + (indexed === 1 ? qsTr(" file indexed") : qsTr(" files indexed"))
+                    return chip.folderName + " · " + chip.count + (chip.count === 1 ? qsTr(" file") : qsTr(" files"))
+                }
                 font.weight: Font.DemiBold
                 color: "#f1f3f8"
                 elide: Text.ElideMiddle
             }
             QQC2.Label {
                 text: chip.expanded ? qsTr("Hide") : qsTr("Show")
-                opacity: chip.hoverArea.containsMouse ? 1 : 0.6
+                opacity: (typeof hoverArea !== "undefined" && hoverArea && hoverArea.containsMouse) ? 1 : 0.6
                 font: Kirigami.Theme.smallFont
             }
         }

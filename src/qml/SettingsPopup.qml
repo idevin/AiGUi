@@ -196,6 +196,39 @@ QQC2.Popup {
             }
         }
 
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            QQC2.Label { text: qsTr("Project index"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            AppComboBox {
+                id: embedBox
+                Layout.fillWidth: true
+                model: backend.embedModelChoices
+                onActivated: backend.embedModel = currentText
+                function sync() {
+                    const i = backend.embedModelChoices.indexOf(backend.embedModel)
+                    currentIndex = i >= 0 ? i : 0
+                }
+                Component.onCompleted: sync()
+                Connections {
+                    target: backend
+                    function onProjectIndexChanged() { embedBox.sync() }
+                }
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                text: backend.projectIndexStatus
+                wrapMode: Text.Wrap
+                opacity: 0.65
+                font: Kirigami.Theme.smallFont
+            }
+            QQC2.Button {
+                text: qsTr("Rebuild index")
+                Layout.alignment: Qt.AlignLeft
+                onClicked: backend.rebuildProjectIndex()
+            }
+        }
+
         Kirigami.Separator { Layout.fillWidth: true; opacity: 0.4 }
 
         AudacityIndicator { Layout.alignment: Qt.AlignLeft }
