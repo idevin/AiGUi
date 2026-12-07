@@ -47,12 +47,17 @@ Rectangle {
                     const done = (chip.info && chip.info.indexDone) ? chip.info.indexDone : 0
                     const total = (chip.info && chip.info.indexTotal) ? chip.info.indexTotal : 0
                     const indexed = (chip.info && chip.info.indexedFiles) ? chip.info.indexedFiles : chip.count
+                    if (state === "indexing" && chip.info && chip.info.indexStage === "Embedding")
+                        return chip.folderName + " · " + qsTr("embedding") + " " + done + "/" + total
                     if (state === "indexing")
                         return chip.folderName + " · " + qsTr("indexing") + " " + done + "/" + total
                     if (state === "error")
                         return chip.folderName + " · " + qsTr("index failed")
-                    if (state === "ready")
-                        return chip.folderName + " · " + indexed + (indexed === 1 ? qsTr(" file indexed") : qsTr(" files indexed"))
+                    if (state === "ready") {
+                        const mode = (chip.info && chip.info.searchMode) ? chip.info.searchMode : ""
+                        const base = chip.folderName + " · " + indexed + (indexed === 1 ? qsTr(" file indexed") : qsTr(" files indexed"))
+                        return mode ? (base + " · " + mode) : base
+                    }
                     return chip.folderName + " · " + chip.count + (chip.count === 1 ? qsTr(" file") : qsTr(" files"))
                 }
                 font.weight: Font.DemiBold

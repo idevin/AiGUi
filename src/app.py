@@ -941,8 +941,13 @@ class Backend(QObject):
         model = pidx.pick_embedding_model(self._embed_pref if self._embed_pref != "__none__" else "")
         if self._embed_pref == "__none__":
             model = ""
-        mode = f"semantic: {model}" if model else "full-text only"
-        bits = [proj.get("name") or "", st, mode]
+        bits = [proj.get("name") or ""]
+        if st:
+            bits.append(st)
+        if "hybrid" not in st and "text-only" not in st:
+            bits.append("hybrid" if model else "text-only")
+        if model and model not in " · ".join(bits):
+            bits.append(model)
         return " · ".join(b for b in bits if b)
     projectIndexStatus = Property(str, _get_index_status, notify=projectIndexChanged)
 
@@ -1754,7 +1759,14 @@ class Backend(QObject):
                 root, indexState="ready", indexedFiles=files, count=files,
                 indexDone=files, indexTotal=files,
                 note="")
-        self._index_status = f"{files} files indexed"
+        mode = stats.get("searchMode") or ""
+        embedded = stats.get("embeddedVectors")
+        bits = [f"{files} files indexed"]
+        if mode:
+            bits.append(mode)
+        self._index_status = " · ".join(bits)
+        if root:
+            self._set_folder_index_fields(root, searchMode=mode or "text-only")
         self.projectIndexChanged.emit()
         self._persist()
 
@@ -2501,8 +2513,9 @@ def run_qml_test(grab_dir=None):
                                         {"msgRole": "user", "kind": "folder", "uid": "fold1", "msgText": "",
                                          "segments": [], "isNew": False,
                                          "card": {"folder": "repo", "path": "/home/id/AIGUI/repo",
-                                                  "indexState": "indexing", "indexDone": 120, "indexTotal": 800,
-                                                  "indexedFiles": 0, "count": 0, "files": []}},
+                                                  "indexState": "ready", "indexDone": 35, "indexTotal": 35,
+                                                  "indexedFiles": 35, "count": 35, "files": [],
+                                                  "searchMode": "hybrid"}},
                                         {"msgRole": "assistant", "kind": "text", "uid": "ans1",
                                          "msgText": "The ComfyUI client is in src/image_gen.py.",
                                          "thinking": "", "segments": split_segments("The ComfyUI client is in src/image_gen.py."),
@@ -2521,13 +2534,28 @@ def run_qml_test(grab_dir=None):
                                         if not _ok_dark(sok, sluma, "sidebar-projects"):
                                             app.quit()
                                             return
-                                        result["ok"] = True
-                                        result["err"] = ""
-                                        print(f"[test] qml root={type(win).__name__} "
-                                              f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
-                                              f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
-                                              f"attach={ATTACH_FILE_ICON}", flush=True)
-                                        app.quit()
+                                        backend._chat = {"id": "p1", "title": "Where is the ComfyUI client?",
+                                                         "project": {"path": "/home/id/AIGUI/repo", "name": "repo"},
+                                                         "messages": []}
+                                        backend._index_status = "35 files indexed · hybrid"
+                                        backend.projectIndexChanged.emit()
+                                        settings_pop.setProperty("previewState", 1)
+                                        settings_pop.setProperty("previewOpen", True)
+
+                                        def grab_hybrid_settings():
+                                            himg = win.grabWindow()
+                                            hok, hluma, hdest = _save(himg, "qml-dark-hybrid-settings.png")
+                                            if not _ok_dark(hok, hluma, "hybrid-settings"):
+                                                app.quit()
+                                                return
+                                            result["ok"] = True
+                                            result["err"] = ""
+                                            print(f"[test] qml root={type(win).__name__} "
+                                                  f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
+                                                  f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
+                                                  f"attach={ATTACH_FILE_ICON}", flush=True)
+                                            app.quit()
+                                        QTimer.singleShot(500, grab_hybrid_settings)
                                     QTimer.singleShot(500, grab_sidebar_split)
                                 QTimer.singleShot(400, grab_sidebar_default)
                             QTimer.singleShot(400, after_attach)
@@ -2794,6 +2822,69 @@ def run_index_test():
 
 
 
+def run_hybrid_test():
+    """RRF unit checks plus FTS-only vs hybrid comparison on the AiGUi repo."""
+    import tempfile
+    fails = []
+    fused = pidx.reciprocal_rank_fusion([[1, 2, 3], [3, 4, 1]], k=60)
+    order = [cid for cid, _s in fused]
+    print("[test] rrf order:", order)
+    if order[0] != 1 or 3 not in order[:2]:
+        fails.append(f"rrf unexpected {order}")
+    # a doc ranked first in both lists beats a doc ranked first in only one
+    fused2 = pidx.reciprocal_rank_fusion([[10, 11], [10, 12]], k=60)
+    if fused2[0][0] != 10:
+        fails.append("rrf did not rank consensus first")
+
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / "src" / "app.py").exists():
+        cand = Path("/home/id/AIGUI/repo")
+        repo = cand if (cand / "src" / "app.py").exists() else Path(__file__).resolve().parent
+    data = Path(tempfile.mkdtemp(prefix="aigui-hybrid-"))
+    model = pidx.pick_embedding_model()
+    print("[test] embedding model:", model or "(none)")
+    idx = pidx.ProjectIndex(repo, data, embed_model=model)
+    t0 = time.time()
+    st = idx.index(embed=False)
+    index_s = time.time() - t0
+    print("[test] index (no embed):", {k: st.get(k) for k in ("files", "chunks", "elapsed_s")})
+    t1 = time.time()
+    embedded = idx.embed_missing() if model else 0
+    embed_s = time.time() - t1
+    mode = idx.search_mode()
+    print(f"[test] embed: chunks_embedded={embedded} seconds={embed_s:.1f} mode={mode} dim={idx.embed_dim}")
+
+    query = "where do we turn a prompt into a picture"
+    fts_ids = idx.fts_search(query, 8)
+    def rows_for(ids):
+        out = []
+        for cid in ids:
+            row = idx.db.execute(
+                "SELECT f.rel, c.start_line, c.symbol FROM chunks c JOIN files f ON f.id=c.file_id WHERE c.id=?",
+                (cid,)).fetchone()
+            if row:
+                out.append(f"{row[0]}:{row[1]}" + (f" [{row[2]}]" if row[2] else ""))
+        return out
+    print("[test] FTS-only:", rows_for(fts_ids)[:5])
+    saved = idx.embed_model
+    idx.embed_model = ""
+    fts_hits = idx.search(query, 5)
+    idx.embed_model = saved
+    print("[test] search FTS path:", [(h["rel"], h["start"], h["via"]) for h in fts_hits])
+    hyb = idx.search(query, 5)
+    print("[test] search hybrid:", [(h["rel"], h["start"], h["via"]) for h in hyb])
+    if model and mode != "hybrid":
+        fails.append(f"expected hybrid mode, got {mode}")
+    if model and not any("image_gen" in (h.get("rel") or "") for h in hyb):
+        fails.append("hybrid search missed image_gen for semantic query")
+    if fails:
+        print("[test] hybrid test failed:", "; ".join(fails))
+        return 1
+    print(f"[test] hybrid ok index_s={index_s:.2f} embed_s={embed_s:.1f}")
+    return 0
+
+
+
 def main():
     if "--test-audio" in sys.argv:
         sys.exit(run_audio_test(_arg("--test-audio"), ask="--ask" in sys.argv,
@@ -2806,6 +2897,8 @@ def main():
         sys.exit(run_audacity_test())
     if "--test-image" in sys.argv:
         sys.exit(run_image_test(_arg("--grab"), prompt=_arg("--prompt")))
+    if "--test-hybrid" in sys.argv:
+        sys.exit(run_hybrid_test())
     if "--test-folder" in sys.argv or "--test-index" in sys.argv:
         sys.exit(run_index_test() if "--test-index" in sys.argv else run_folder_test())
     if "--test-backend" in sys.argv:

@@ -514,8 +514,17 @@ class ProjectIndex:
         n_files = self.db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         n_symbols = self.db.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
         n_chunks = self.db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        n_vec = 0
+        if self.vec_ok and self.embed_dim:
+            try:
+                n_vec = self.db.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0]
+            except Exception:
+                n_vec = 0
         return {"files": n_files, "symbols": n_symbols, "chunks": n_chunks, "changed": len(changed),
-                "removed": len(removed), "embedded": embedded, "elapsed_s": round(time.time() - t0, 2),
+                "removed": len(removed), "embedded": embedded, "embeddedVectors": n_vec,
+                "searchMode": self.search_mode(),
+                "embedModel": self.embed_model,
+                "elapsed_s": round(time.time() - t0, 2),
                 "cancelled": self._cancel.is_set(), "vec": self.vec_ok}
 
     def reindex_path(self, path):
@@ -605,8 +614,9 @@ class ProjectIndex:
         return used
 
     # ---- embeddings
-    def embed_texts(self, texts):
-        body = json.dumps({"model": self.embed_model, "input": texts}).encode()
+    def embed_texts(self, texts, keep_alive="30s"):
+        # Short keep-alive so the embedding model leaves VRAM for the chat model.
+        body = json.dumps({"model": self.embed_model, "input": texts, "keep_alive": keep_alive}).encode()
         req = urllib.request.Request(OLLAMA + "/api/embed", data=body,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
@@ -619,6 +629,7 @@ class ProjectIndex:
     def embed_missing(self, progress=None) -> int:
         if not (self.vec_ok and self.embed_model):
             return 0
+        self._sync_embed_model_meta()
         if self.embed_dim:
             try:
                 have = {r[0] for r in self.db.execute("SELECT chunk_id FROM chunks_vec")}
@@ -648,7 +659,21 @@ class ProjectIndex:
             done += len(batch)
             if progress:
                 progress(min(k + EMBED_BATCH, len(todo)), len(todo), "Embedding")
+        if done:
+            self.unload_embedding_model()
         return done
+
+    def unload_embedding_model(self):
+        """Ask Ollama to drop the embedding model from memory (keep_alive 0)."""
+        if not self.embed_model:
+            return
+        try:
+            body = json.dumps({"model": self.embed_model, "keep_alive": 0}).encode()
+            req = urllib.request.Request(OLLAMA + "/api/generate", data=body,
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=15).read()
+        except Exception:
+            pass
 
     # ---- search
     @staticmethod
@@ -681,14 +706,43 @@ class ProjectIndex:
         except Exception:
             return []
 
+    def hybrid_ready(self) -> bool:
+        """True when vectors exist for the currently selected embedding model."""
+        if not (self.vec_ok and self.embed_model and self.embed_dim):
+            return False
+        stored = self.get_meta("embed_model")
+        if stored and stored != self.embed_model:
+            return False
+        try:
+            n = self.db.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0]
+        except Exception:
+            return False
+        return n > 0
+
+    def search_mode(self) -> str:
+        return "hybrid" if self.hybrid_ready() else "text-only"
+
+    def _sync_embed_model_meta(self):
+        """Drop stored vectors if the embedding model changed, so they are rebuilt."""
+        if not self.embed_model:
+            return
+        stored = self.get_meta("embed_model")
+        if stored and stored != self.embed_model:
+            with self._lock:
+                try:
+                    self.db.execute("DROP TABLE IF EXISTS chunks_vec")
+                except Exception:
+                    pass
+                self.embed_dim = 0
+                self.db.execute("DELETE FROM meta WHERE key='embed_dim'")
+                self.db.commit()
+        if stored != self.embed_model:
+            self.set_meta("embed_model", self.embed_model)
+
     def search(self, query, limit=8):
         fts = self.fts_search(query, 30)
-        vec = self.vec_search(query, 30)
-        scores = defaultdict(float)
-        for rank, cid in enumerate(fts):
-            scores[cid] += 1.0 / (60 + rank)
-        for rank, cid in enumerate(vec):
-            scores[cid] += 1.0 / (60 + rank)
+        vec = self.vec_search(query, 30) if self.hybrid_ready() or (self.vec_ok and self.embed_model and self.embed_dim) else []
+        scores = dict(reciprocal_rank_fusion([fts, vec], k=60))
         # symbol name boost
         toks = [t.lower() for t in re.findall(r"[A-Za-z_][\w]*", query)]
         ordered = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
@@ -988,14 +1042,41 @@ def ollama_models(timeout=3):
 
 
 def pick_embedding_model(preferred=""):
+    """Auto prefers qwen3-embedding:0.6b, then other local embedding models."""
+    if preferred == "__none__":
+        return ""
     names = ollama_models()
-    base = {n.split(":")[0]: n for n in names}
-    if preferred and (preferred in names or preferred.split(":")[0] in base):
-        return preferred if preferred in names else base[preferred.split(":")[0]]
-    for cand in ("qwen3-embedding", "nomic-embed-text", "mxbai-embed-large", "all-minilm"):
-        if cand in base:
-            return base[cand]
+    if preferred and preferred in names:
+        return preferred
+    if preferred and preferred != "Auto":
+        base = preferred.split(":")[0]
+        for n in names:
+            if n.split(":")[0] == base:
+                return n
+    # Auto
+    preferred_order = (
+        "qwen3-embedding:0.6b",
+        "qwen3-embedding",
+        "nomic-embed-text",
+        "mxbai-embed-large",
+        "all-minilm",
+    )
+    for cand in preferred_order:
+        if cand in names:
+            return cand
+        for n in names:
+            if n.split(":")[0] == cand:
+                return n
     return ""
+
+
+def reciprocal_rank_fusion(rankings, k=60):
+    """Merge ranked id lists. rankings: iterable of lists of ids (best first)."""
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for rank, cid in enumerate(ranking):
+            scores[cid] += 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
 
 
 class ProjectWatcher:
@@ -1061,6 +1142,11 @@ class ProjectWatcher:
                     changed += 1
             except Exception:
                 continue
+        if changed and self.index.embed_model:
+            try:
+                self.index.embed_missing()
+            except Exception:
+                pass
         if changed and self.on_change:
             try:
                 self.on_change(changed)
