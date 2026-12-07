@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Anime-style document: white page with folded corner, cyan glow on the left, pink on the right. -->
+  <defs>
+    <linearGradient id="core" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#e8ecf4"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="page" d="M18,6 L40,6 L50,16 L50,58 L18,58 Z"/>
+  </defs>
+  <g opacity="0.9" filter="url(#softGlow)">
+    <use href="#page" fill="#3ce7f0" transform="translate(-1.1,0)"/>
+    <use href="#page" fill="#ff6eb6" transform="translate(1.1,0)"/>
+  </g>
+  <use href="#page" fill="url(#core)"/>
+  <path d="M40,6 L40,16 L50,16 Z" fill="#c9d3e6"/>
+  <g stroke="#3a4152" stroke-width="2.4" stroke-linecap="round" opacity="0.75">
+    <path d="M25,26 L43,26"/>
+    <path d="M25,34 L43,34"/>
+    <path d="M25,42 L37,42"/>
+  </g>
+</svg>

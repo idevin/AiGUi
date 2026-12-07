@@ -51,6 +51,14 @@ SEND_STOP_ICON = next((p for p in (
     HERE / "icons" / "send-stop.svg",
     HERE.parent / "data" / "icons" / "send-stop.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "send-stop.svg")
+ATTACH_FILE_ICON = next((p for p in (
+    HERE / "icons" / "attach-file.svg",
+    HERE.parent / "data" / "icons" / "attach-file.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "attach-file.svg")
+ATTACH_FOLDER_ICON = next((p for p in (
+    HERE / "icons" / "attach-folder.svg",
+    HERE.parent / "data" / "icons" / "attach-folder.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "attach-folder.svg")
 VERSION = "0.2.0"
 UI_SCALE_PRESETS = (0.75, 0.90, 1.0, 1.10, 1.25, 1.50, 1.75, 2.0)
 _APPLIED_UI_SCALE = 1.0
@@ -278,6 +286,8 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("emptyClockIconPath", QUrl.fromLocalFile(str(EMPTY_CLOCK_ICON)))
     ctx.setContextProperty("sendArrowIconPath", QUrl.fromLocalFile(str(SEND_ARROW_ICON)))
     ctx.setContextProperty("sendStopIconPath", QUrl.fromLocalFile(str(SEND_STOP_ICON)))
+    ctx.setContextProperty("attachFileIconPath", QUrl.fromLocalFile(str(ATTACH_FILE_ICON)))
+    ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
 
 
 def _image_luma(img):
@@ -337,6 +347,139 @@ def split_think(content):
         th, _, ans = rest.partition("</think>")
         return th.strip(), (pre + ans).lstrip()
     return rest.strip(), pre
+
+
+
+# ---------- folder attachments ----------
+FOLDER_MAX_FILES = 50
+FOLDER_MAX_TOTAL_BYTES = 20 * 1024 * 1024
+FOLDER_TEXT_PER_FILE = 48 * 1024
+FOLDER_CONTEXT_LIMIT = 160 * 1024
+
+TEXT_EXTS = {
+    ".txt", ".md", ".markdown", ".rst", ".csv", ".tsv", ".json", ".jsonl",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log",
+    ".xml", ".html", ".htm", ".css", ".scss",
+    ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".qml", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx",
+    ".java", ".kt", ".kts", ".go", ".rs", ".rb", ".php",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1",
+    ".sql", ".r", ".lua", ".pl", ".swift", ".cs",
+    ".vue", ".svelte", ".gradle", ".cmake", ".mk",
+    ".diff", ".patch",
+}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".svg"}
+TEXT_NAMES = {"makefile", "dockerfile", "cmakelists.txt", "readme", "license", "gemfile", "rakefile"}
+
+
+def _local_path(url):
+    if url is None:
+        return ""
+    s = str(url)
+    if "://" in s:
+        return QUrl(s).toLocalFile()
+    return os.path.expanduser(s)
+
+
+def _classify_attachment(path: Path):
+    ext = path.suffix.lower()
+    if ext in aa.AUDIO_EXTS:
+        return "audio"
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in TEXT_EXTS or path.name.lower() in TEXT_NAMES:
+        return "text"
+    return None
+
+
+def _looks_binary(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            chunk = f.read(8192)
+    except OSError:
+        return True
+    return b"\x00" in chunk
+
+
+def collect_folder_files(root):
+    """Return supported files under root, skipping hidden entries, symlinks and binaries.
+
+    Each item: {rel, path, kind, size}. Sorted by relative path.
+    """
+    root = Path(root)
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn.startswith("."):
+                continue
+            p = Path(dirpath) / fn
+            try:
+                if p.is_symlink() or not p.is_file():
+                    continue
+                size = p.stat().st_size
+            except OSError:
+                continue
+            kind = _classify_attachment(p)
+            if kind is None:
+                continue
+            if kind == "text" and _looks_binary(p):
+                continue
+            rel = str(p.relative_to(root))
+            found.append({"rel": rel, "path": str(p), "kind": kind, "size": int(size)})
+    found.sort(key=lambda it: it["rel"].lower())
+    return found
+
+
+def apply_folder_limits(files):
+    """Keep files until 50 files or 20 MB total. Returns (kept, skipped_count)."""
+    kept, total, skipped = [], 0, 0
+    for item in files:
+        size = int(item.get("size") or 0)
+        if len(kept) >= FOLDER_MAX_FILES or (kept and total + size > FOLDER_MAX_TOTAL_BYTES) or (
+            not kept and size > FOLDER_MAX_TOTAL_BYTES
+        ):
+            skipped += 1
+            continue
+        kept.append(item)
+        total += size
+    return kept, skipped
+
+
+def _read_text_snippet(path, limit=FOLDER_TEXT_PER_FILE):
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        return f"[could not read: {e}]", False
+    truncated = len(data) > limit
+    text = data[:limit].decode("utf-8", errors="replace")
+    return text, truncated
+
+
+def folder_context_text(card):
+    files = card.get("files") or []
+    n = len(files)
+    head = (f'[Attached folder "{card.get("folder", "")}", path: {card.get("path", "")}, '
+            f'{n} file{"s" if n != 1 else ""}]')
+    if card.get("note"):
+        head += "\n" + card["note"]
+    parts = [head]
+    budget = FOLDER_CONTEXT_LIMIT
+    for f in files:
+        kind = f.get("kind") or "file"
+        header = f"- {f.get('rel', '')} ({kind}, {int(f.get('size') or 0)} bytes)"
+        if kind == "text" and f.get("content") is not None:
+            block = header + "\n" + f["content"]
+            if f.get("truncated"):
+                block += "\n[truncated]"
+        else:
+            block = header + f"\npath: {f.get('path', '')}"
+        if len(block) > budget:
+            parts.append("[remaining files omitted from context]")
+            break
+        parts.append(block)
+        budget -= len(block)
+    return "\n".join(parts)
 
 
 class MessagesModel(QAbstractListModel):
@@ -421,6 +564,7 @@ class Backend(QObject):
     chatsChanged = Signal()
     currentChatIdChanged = Signal()
     errorOccurred = Signal(str)
+    noticeOccurred = Signal(str)
     streamUpdated = Signal(str)       # reply text delta (for tests)
     replyFinished = Signal(str, str)  # (answer, error)
     audacityChanged = Signal()
@@ -835,6 +979,9 @@ class Backend(QObject):
                                  f"[Attached audio file \"{c.get('file')}\", path: {c.get('path')}]\n"
                                  f"Local analysis report (JSON):\n{aa.compact_report(c['report'])}"})
                 continue
+            if kind == "folder":
+                hist.append({"role": "user", "content": folder_context_text(m.get("card") or {})})
+                continue
             if m["msgRole"] not in ("user", "assistant") or m.get("errorText"):
                 continue
             content = m.get("msgText") or ""
@@ -1163,6 +1310,58 @@ class Backend(QObject):
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
         self._run_analysis(uid, path, self._transcribe)
+        return True
+
+    def _url_to_path(self, url):
+        return _local_path(url)
+
+    @Slot(str, result=bool)
+    def attachPath(self, url):
+        """Attach a dropped or chosen path: a folder, or a supported audio file."""
+        path = _local_path(url)
+        if path and os.path.isdir(path):
+            return self.attachFolder(url)
+        return self.attachAudio(url)
+
+    @Slot(str, result=bool)
+    def attachFolder(self, url):
+        path = _local_path(url)
+        if not path or not os.path.isdir(path):
+            self.errorOccurred.emit(f"Folder not found: {url}")
+            return False
+        root = Path(path)
+        supported = collect_folder_files(root)
+        kept, skipped = apply_folder_limits(supported)
+        if not kept:
+            self.errorOccurred.emit(
+                f'No supported files in "{root.name}". Supported: audio, text, code and images.')
+            return False
+        note = ""
+        if skipped:
+            note = (f"Folder limit reached: attached {len(kept)} of {len(supported)} supported files "
+                    f"(limit {FOLDER_MAX_FILES} files and {FOLDER_MAX_TOTAL_BYTES // (1024 * 1024)} MB).")
+            self.noticeOccurred.emit(note)
+        stored = []
+        for item in kept:
+            entry = dict(item)
+            if item["kind"] == "text":
+                content, truncated = _read_text_snippet(item["path"])
+                entry["content"] = content
+                entry["truncated"] = truncated
+            stored.append(entry)
+        self._ensure_chat()
+        uid = uuid.uuid4().hex[:10]
+        card = {
+            "folder": root.name or str(root),
+            "path": str(root),
+            "files": stored,
+            "count": len(stored),
+            "skipped": skipped,
+            "note": note,
+        }
+        self.msgs.append({"msgRole": "user", "kind": "folder", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True})
+        self._persist()
         return True
 
     def _run_analysis(self, uid, path, asr):
@@ -1778,10 +1977,11 @@ def run_qml_test(grab_dir=None):
         settings_pop = win.findChild(QObject, "settingsPopup")
         send = win.findChild(QObject, "sendButton")
         empty_clock = win.findChild(QObject, "emptyClock")
+        attach_menu = win.findChild(QObject, "attachMenu")
         missing = [n for n, o in (("newChatButton", plus), ("searchChatsButton", search),
                                   ("settingsButton", settings), ("chatSearchPopup", search_pop),
                                   ("settingsPopup", settings_pop), ("sendButton", send),
-                                  ("emptyClock", empty_clock)) if o is None]
+                                  ("emptyClock", empty_clock), ("attachMenu", attach_menu)) if o is None]
         if missing:
             result["err"] = "missing QML objects: " + ", ".join(missing)
             app.quit()
@@ -1836,12 +2036,23 @@ def run_qml_test(grab_dir=None):
                             if not _ok_dark(gok, gluma, "settings"):
                                 app.quit()
                                 return
-                            result["ok"] = True
-                            result["err"] = ""
-                            print(f"[test] qml root={type(win).__name__} "
-                                  f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
-                                  f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON}", flush=True)
-                            app.quit()
+                            settings_pop.setProperty("previewOpen", False)
+                            attach_menu.setProperty("previewState", 1)
+
+                            def after_attach():
+                                aimg = win.grabWindow()
+                                aok, aluma, adest = _save(aimg, "qml-dark-attach.png")
+                                if not _ok_dark(aok, aluma, "attach"):
+                                    app.quit()
+                                    return
+                                result["ok"] = True
+                                result["err"] = ""
+                                print(f"[test] qml root={type(win).__name__} "
+                                      f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
+                                      f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
+                                      f"attach={ATTACH_FILE_ICON}", flush=True)
+                                app.quit()
+                            QTimer.singleShot(400, after_attach)
                         QTimer.singleShot(400, after_settings)
                     QTimer.singleShot(400, after_search)
                 QTimer.singleShot(350, after_hover)
@@ -1958,6 +2169,93 @@ def run_image_test(grab_dir=None, prompt=None):
 
 
 
+def run_folder_test():
+    """Attach a temporary folder and check the chip data, limits and model context."""
+    import tempfile
+    global DATA, CHATS, SETTINGS
+    tmp = Path(tempfile.mkdtemp(prefix="aigui-folder-src-"))
+    (tmp / "a-notes.md").write_text("# Notes\nhello folder\n", encoding="utf-8")
+    (tmp / "src").mkdir()
+    (tmp / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp / ".hidden").mkdir()
+    (tmp / ".hidden" / "secret.txt").write_text("nope\n", encoding="utf-8")
+    (tmp / ".dotfile").write_text("nope\n", encoding="utf-8")
+    (tmp / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+    (tmp / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    many = tmp / "many"
+    many.mkdir()
+    for i in range(60):
+        (many / f"f{i:02d}.txt").write_text(f"file {i}\n", encoding="utf-8")
+
+    fails = []
+    found = collect_folder_files(tmp)
+    rels = [f["rel"] for f in found]
+    print("[test] supported:", ", ".join(rels))
+    for bad in (".dotfile", ".hidden/secret.txt", "blob.bin"):
+        if bad in rels:
+            fails.append(f"should skip {bad}")
+    for good in ("a-notes.md", "src/main.py", "pic.png"):
+        if good not in rels:
+            fails.append(f"missing {good}")
+
+    kept, skipped = apply_folder_limits(found)
+    if len(kept) != FOLDER_MAX_FILES:
+        fails.append(f"limit kept {len(kept)} expected {FOLDER_MAX_FILES}")
+    if skipped != len(found) - len(kept):
+        fails.append("skipped count mismatch")
+
+    DATA = Path(tempfile.mkdtemp(prefix="aigui-folder-data-"))
+    CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
+    CHATS.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtGui import QGuiApplication as _QGA
+    app = _QGA.instance() or _QGA([])
+    msgs = MessagesModel(app)
+    backend = Backend(msgs, app)
+    notices = []
+    errors = []
+    backend.noticeOccurred.connect(lambda m: notices.append(m))
+    backend.errorOccurred.connect(lambda m: errors.append(m))
+
+    ok = backend.attachFolder(str(tmp))
+    if not ok:
+        fails.append("attachFolder returned false")
+    folder_msgs = [m for m in msgs.items if m.get("kind") == "folder"]
+    if len(folder_msgs) != 1:
+        fails.append(f"folder messages {len(folder_msgs)}")
+    else:
+        card = folder_msgs[0].get("card") or {}
+        chip = f"{card.get('folder')} · {card.get('count')} files"
+        print("[test] chip:", chip)
+        if card.get("count") != FOLDER_MAX_FILES:
+            fails.append(f"chip count {card.get('count')}")
+        if not notices:
+            fails.append("no limit notice")
+        else:
+            print("[test] notice:", notices[-1])
+        hist, _ = backend._history()
+        ctx = "\n".join(h["content"] for h in hist)
+        if "hello folder" not in ctx:
+            fails.append("text content missing from context")
+        if ".hidden" in ctx or "blob.bin" in ctx:
+            fails.append("skipped files leaked into context")
+        print("[test] context chars:", len(ctx))
+
+    empty = Path(tempfile.mkdtemp(prefix="aigui-folder-empty-"))
+    (empty / "x.bin").write_bytes(b"\x00\x00")
+    if backend.attachFolder(str(empty)):
+        fails.append("empty/unsupported folder was attached")
+    if not errors:
+        fails.append("no message for unsupported folder")
+    else:
+        print("[test] unsupported:", errors[-1])
+
+    if fails:
+        print("[test] folder test failed:", "; ".join(fails))
+        return 1
+    print("[test] folder attach ok")
+    return 0
+
+
 def main():
     if "--test-audio" in sys.argv:
         sys.exit(run_audio_test(_arg("--test-audio"), ask="--ask" in sys.argv,
@@ -1970,6 +2268,8 @@ def main():
         sys.exit(run_audacity_test())
     if "--test-image" in sys.argv:
         sys.exit(run_image_test(_arg("--grab"), prompt=_arg("--prompt")))
+    if "--test-folder" in sys.argv:
+        sys.exit(run_folder_test())
     if "--test-backend" in sys.argv:
         i = sys.argv.index("--test-backend")
         prompt = sys.argv[i + 1] if len(sys.argv) > i + 1 else "Answer in one short sentence: what is Ollama?"

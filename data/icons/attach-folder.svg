@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- Anime-style folder: white body with a raised tab, cyan glow on the left, pink on the right. -->
+  <defs>
+    <linearGradient id="core" x1="8" y1="10" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#e8ecf4"/>
+    </linearGradient>
+    <linearGradient id="front" x1="7" y1="26" x2="57" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dfe5f0"/>
+    </linearGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.15" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="back" d="M7,16 Q7,12 11,12 L25,12 L30,18 L53,18 Q57,18 57,22 L57,50 Q57,54 53,54 L11,54 Q7,54 7,50 Z"/>
+    <path id="front" d="M7,27 L57,27 L57,50 Q57,54 53,54 L11,54 Q7,54 7,50 Z"/>
+  </defs>
+  <g opacity="0.9" filter="url(#softGlow)">
+    <use href="#back" fill="#3ce7f0" transform="translate(-1.1,0)"/>
+    <use href="#back" fill="#ff6eb6" transform="translate(1.1,0)"/>
+  </g>
+  <use href="#back" fill="url(#core)"/>
+  <use href="#front" fill="url(#front)"/>
+  <path d="M7,27 L57,27" stroke="#b9c3d6" stroke-width="1.4" opacity="0.9"/>
+</svg>

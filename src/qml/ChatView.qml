@@ -29,7 +29,7 @@ Item {
     function attachUrls(urls) {
         let n = 0
         for (let i = 0; i < urls.length; ++i)
-            if (backend.attachAudio(urls[i].toString())) n++
+            if (backend.attachPath(urls[i].toString())) n++
         if (n > 0) { view.stick = true; input.forceActiveFocus() }
     }
     function scrollToEnd(animated) {
@@ -189,13 +189,105 @@ Item {
                 spacing: Theme.sectionSpacing
 
                 QQC2.ToolButton {
+                    id: attachBtn
+                    objectName: "attachButton"
                     Layout.alignment: Qt.AlignBottom
                     icon.name: "mail-attachment"
                     display: QQC2.AbstractButton.IconOnly
-                    text: qsTr("Attach audio file")
-                    QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: qsTr("Attach an audio file for analysis (Ctrl+O)")
-                    onClicked: fileDialog.open()
+                    text: qsTr("Attach file or folder")
+                    QQC2.ToolTip.visible: hovered && !attachMenu.visible
+                    QQC2.ToolTip.text: qsTr("Attach a file or a folder (Ctrl+O)")
+                    onClicked: attachMenu.visible ? attachMenu.close() : attachMenu.open()
+
+                    QQC2.Popup {
+                        id: attachMenu
+                        objectName: "attachMenu"
+                        // previewState: 1 = force open (tests), 0 = normal.
+                        property int previewState: 0
+                        onPreviewStateChanged: if (previewState === 1) open()
+                        parent: QQC2.Overlay.overlay
+                        modal: false
+                        focus: true
+                        padding: 6
+                        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+                        width: Kirigami.Units.gridUnit * 11
+                        implicitHeight: menuCol.implicitHeight + padding * 2
+                        function placeAboveButton() {
+                            const overlay = QQC2.Overlay.overlay
+                            if (!overlay)
+                                return
+                            const pt = attachBtn.mapToItem(overlay, 0, 0)
+                            x = Math.max(Kirigami.Units.smallSpacing,
+                                         Math.min(pt.x, overlay.width - width - Kirigami.Units.smallSpacing))
+                            y = pt.y - height - Kirigami.Units.smallSpacing
+                        }
+                        onAboutToShow: placeAboveButton()
+                        onOpened: placeAboveButton()
+                        background: Rectangle {
+                            color: "#1e1e1e"
+                            border.color: Qt.rgba(1, 1, 1, 0.14)
+                            border.width: 1
+                            radius: Kirigami.Units.largeSpacing
+                        }
+                        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
+                        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+
+                        component AttachMenuItem: QQC2.ItemDelegate {
+                            id: mi
+                            property url iconSource
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.inputHeight
+                            leftPadding: 12
+                            rightPadding: 12
+                            hoverEnabled: true
+                            background: Rectangle {
+                                radius: Kirigami.Units.largeSpacing / 1.5
+                                color: mi.down ? Qt.rgba(1, 1, 1, 0.14)
+                                     : mi.hovered ? Qt.rgba(0.24, 0.90, 0.94, 0.12)
+                                     : "transparent"
+                                border.width: mi.hovered ? 1 : 0
+                                border.color: Qt.rgba(1, 1, 1, 0.10)
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                            }
+                            contentItem: RowLayout {
+                                spacing: 12
+                                Image {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    source: mi.iconSource
+                                    sourceSize.width: 48
+                                    sourceSize.height: 48
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    scale: mi.hovered ? 1.1 : 1
+                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+                                }
+                                QQC2.Label {
+                                    text: mi.text
+                                    Layout.fillWidth: true
+                                    color: "#f1f3f8"
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        contentItem: ColumnLayout {
+                            id: menuCol
+                            spacing: 2
+                            AttachMenuItem {
+                                objectName: "attachFileItem"
+                                text: qsTr("File")
+                                iconSource: (typeof attachFileIconPath !== "undefined") ? attachFileIconPath : ""
+                                onClicked: { attachMenu.close(); fileDialog.open() }
+                            }
+                            AttachMenuItem {
+                                objectName: "attachFolderItem"
+                                text: qsTr("Folder")
+                                iconSource: (typeof attachFolderIconPath !== "undefined") ? attachFolderIconPath : ""
+                                onClicked: { attachMenu.close(); folderDialog.open() }
+                            }
+                        }
+                    }
                 }
                 QQC2.ToolButton {
                     Layout.alignment: Qt.AlignBottom
@@ -265,7 +357,18 @@ Item {
         onAccepted: view.attachUrls(selectedFiles)
     }
 
-    Shortcut { sequence: "Ctrl+O"; onActivated: fileDialog.open() }
+    FolderDialog {
+        id: folderDialog
+        title: qsTr("Attach folder")
+        onAccepted: {
+            if (backend.attachFolder(selectedFolder.toString())) {
+                view.stick = true
+                input.forceActiveFocus()
+            }
+        }
+    }
+
+    Shortcut { sequence: "Ctrl+O"; onActivated: attachMenu.open() }
     Shortcut { sequence: "Ctrl+N"; onActivated: view.switchTo("") }
     Shortcut { sequence: "Escape"; enabled: backend.busy; onActivated: backend.stop() }
 }

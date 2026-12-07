@@ -22,7 +22,7 @@ install:
 	install -m 0644 src/qml/qmldir $(DESTDIR)$(APPDIR)/qml/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
 	install -d $(DESTDIR)$(APPDIR)/icons
-	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg $(DESTDIR)$(APPDIR)/icons/
+	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg data/icons/attach-file.svg data/icons/attach-folder.svg $(DESTDIR)$(APPDIR)/icons/
 	install -D -m 0755 bin/ollama-kde $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	sed -i 's|/usr/share/ollama-kde|$(APPDIR)|' $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	install -D -m 0644 data/ollama-kde.desktop $(DESTDIR)$(PREFIX)/share/applications/ollama-kde.desktop
