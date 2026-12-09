@@ -2,29 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1">
 <context>
-    <name>AudacityIndicator</name>
-    <message>
-        <location filename="../src/qml/AudacityIndicator.qml" line="13"/>
-        <source>Audacity 4 is running</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/AudacityIndicator.qml" line="14"/>
-        <source>Audacity 4 is not running. Click to start it.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/AudacityIndicator.qml" line="33"/>
-        <source>Audacity 4</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/AudacityIndicator.qml" line="33"/>
-        <source>Audacity 4 off</source>
-        <translation type="unfinished"></translation>
-    </message>
-</context>
-<context>
     <name>AudioCard</name>
     <message>
         <location filename="../src/qml/AudioCard.qml" line="71"/>
@@ -164,16 +141,6 @@
     <message>
         <location filename="../src/qml/AudioCard.qml" line="226"/>
         <source>Speech recognition: %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/AudioCard.qml" line="237"/>
-        <source>Open in Audacity 4</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/AudioCard.qml" line="242"/>
-        <source>Open this file in Audacity 4</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -405,21 +372,6 @@
     <message>
         <location filename="../src/qml/PlanCard.qml" line="111"/>
         <source>Saved as %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/PlanCard.qml" line="122"/>
-        <source>Audacity 4 is not running. After you click Run, the processed file is saved and can be opened in Audacity 4 for review.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/PlanCard.qml" line="124"/>
-        <source>Start Audacity 4</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/qml/PlanCard.qml" line="134"/>
-        <source>Open in Audacity 4</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

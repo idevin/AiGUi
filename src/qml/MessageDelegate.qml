@@ -25,6 +25,7 @@ Item {
     readonly property bool isAudio: kind === "audio"
     readonly property bool isImage: kind === "image"
     readonly property bool isFolder: kind === "folder"
+    readonly property bool isFile: kind === "file"
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
@@ -46,10 +47,12 @@ Item {
         width: msg.isImage ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 40)
              : msg.isAudio ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
              : msg.isFolder ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 30)
+             : msg.isFile ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 28)
              : msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
         implicitHeight: msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
                       : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
                       : msg.isFolder ? (folderCard.item ? folderCard.item.implicitHeight : 0)
+                      : msg.isFile ? (fileCard.item ? fileCard.item.implicitHeight : 0)
                       : msg.isUser ? userBubble.height : assistantCol.implicitHeight
 
         // ----- attached audio file -----
@@ -77,10 +80,18 @@ Item {
             sourceComponent: FolderCard { info: msg.card; uid: msg.uid }
         }
 
+        Loader {
+            id: fileCard
+            active: msg.isFile
+            visible: active
+            width: parent.width
+            sourceComponent: FileCard { info: msg.card; uid: msg.uid }
+        }
+
         // ----- user -----
         Rectangle {
             id: userBubble
-            visible: msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder
+            visible: msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile
             width: parent.width
             height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5

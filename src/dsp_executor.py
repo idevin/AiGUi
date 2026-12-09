@@ -1,106 +1,19 @@
 """Local DSP executor for Ollama Chat processing plans.
 
-Plans use the same audacity_* whitelist as the chat tools. Effects are applied
-with ffmpeg, numpy and scipy on this computer. The source file is never
-overwritten. After a successful plan the result can be opened in Audacity 4
-for review.
-
-The experimental Audacity 3.x mod-script-pipe backend lives in audacity_bridge
-and is off by default (OLLAMA_KDE_AUDACITY_BACKEND=pipe).
+Plans use the audio_* whitelist. Effects are applied with ffmpeg, numpy and scipy
+on this computer. The source file is never overwritten.
 """
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import numpy as np
 
-import audacity_bridge as aud
+import audio_plan as plan
 import audio_analysis as aa
-
-AUDACITY4_CANDIDATES = ("/usr/bin/audacity",)
-BACKEND = os.environ.get("OLLAMA_KDE_AUDACITY_BACKEND", "dsp").strip().lower() or "dsp"
-
-
-class ExecError(Exception):
-    pass
-
-
-# ------------------------------------------------------------------ Audacity 4
-
-def find_audacity4():
-    """Return the Audacity 4 executable, or None."""
-    env = os.environ.get("OLLAMA_KDE_AUDACITY4") or os.environ.get("OLLAMA_KDE_AUDACITY")
-    candidates = []
-    if env:
-        candidates.append(env)
-    candidates.extend(AUDACITY4_CANDIDATES)
-    which = shutil.which("audacity")
-    if which:
-        candidates.append(which)
-    seen = set()
-    for c in candidates:
-        if not c or c in seen:
-            continue
-        seen.add(c)
-        exe = c if os.path.isabs(c) and os.path.isfile(c) and os.access(c, os.X_OK) else shutil.which(c)
-        if not exe:
-            continue
-        resolved = str(Path(exe).resolve())
-        if "audacity3" in resolved or "/opt/audacity3/" in resolved:
-            continue
-        return exe
-    return None
-
-
-def audacity4_running():
-    """True if an Audacity 4 process (not the 3.x sideload) is running."""
-    skip = ("audacity3", "/opt/audacity3/")
-    try:
-        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
-    except OSError:
-        return False
-    for p in pids:
-        try:
-            exe = os.readlink(str(p / "exe"))
-        except OSError:
-            continue
-        if "audacity" not in exe.lower():
-            continue
-        if any(s in exe for s in skip):
-            continue
-        # /usr/bin/audacity or a binary whose name is exactly audacity
-        base = Path(exe).name
-        if base == "audacity" or exe.endswith("/audacity"):
-            return True
-    return False
-
-
-def launch_audacity4(files=None):
-    """Start Audacity 4, optionally opening one or more files. Returns the exe path."""
-    exe = find_audacity4()
-    if not exe:
-        raise ExecError("Audacity 4 not found (expected /usr/bin/audacity)")
-    cmd = [exe]
-    for f in files or []:
-        if f:
-            cmd.append(str(f))
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
-    return exe
-
-
-def audacity4_info():
-    exe = find_audacity4()
-    if not exe:
-        return "off", "Audacity 4 is not installed"
-    if audacity4_running():
-        return "running", f"Audacity 4 running ({exe})"
-    return "off", "Audacity 4 is not running"
-
 
 # ------------------------------------------------------------------ I/O
 
@@ -445,7 +358,7 @@ class Session:
 
     def apply(self, func, *, whole=False, keep_selection=True):
         if self.x is None:
-            raise ExecError("no audio is loaded; add audacity_import_file first")
+            raise ExecError("no audio is loaded; add audio_import_file first")
         if whole or self.sel is None:
             self.x = _as_2d(func(self.x))
             if not keep_selection:
@@ -460,102 +373,102 @@ class Session:
 
 
 def _rolloff(args):
-    r = int(aud.num(args.get("rolloff_db", 12), 6, 48))
+    r = int(plan.num(args.get("rolloff_db", 12), 6, 48))
     return min((6, 12, 24, 36, 48), key=lambda k: abs(k - r))
 
 
 def _run_step(session, name, args):
     args = args or {}
-    if name == "audacity_import_file":
-        path = aud._path(args.get("path"), True)
+    if name == "audio_import_file":
+        path = plan._path(args.get("path"), True)
         session.x, session.sr, _meta = _decode(path)
         session.source = path
         session.sel = None
         return f"imported {Path(path).name} ({session.duration():.2f} s)"
     if session.x is None:
-        raise ExecError("no audio is loaded; add audacity_import_file first")
-    if name == "audacity_select_all":
+        raise ExecError("no audio is loaded; add audio_import_file first")
+    if name == "audio_select_all":
         session.sel = None
         return "selected all"
-    if name == "audacity_select_range":
-        s, e = aud.num(args.get("start"), 0), aud.num(args.get("end"), 0)
+    if name == "audio_select_range":
+        s, e = plan.num(args.get("start"), 0), plan.num(args.get("end"), 0)
         if e <= s:
             raise ExecError("selection end must be greater than start")
         session.sel = (max(0.0, s), min(session.duration(), e))
         return f"selected {session.sel[0]:.2f}–{session.sel[1]:.2f} s"
-    if name == "audacity_normalize":
-        peak = aud.num(args.get("peak_db", -1), -30, 0)
+    if name == "audio_normalize":
+        peak = plan.num(args.get("peak_db", -1), -30, 0)
         dc = bool(args.get("remove_dc", True))
         session.apply(lambda seg: _peak_normalize(seg, peak, dc))
         return f"normalized peak to {peak} dBFS"
-    if name == "audacity_loudness_normalize":
-        lufs = aud.num(args.get("lufs", -14), -50, -5)
+    if name == "audio_loudness_normalize":
+        lufs = plan.num(args.get("lufs", -14), -50, -5)
         # loudness is a program-level measurement: apply to the whole file
         session.apply(lambda seg: _loudness_normalize(seg, session.sr, lufs), whole=True)
         return f"loudness to {lufs} LUFS"
-    if name == "audacity_amplify":
-        g = aud.num(args.get("gain_db", 0), -50, 50)
+    if name == "audio_amplify":
+        g = plan.num(args.get("gain_db", 0), -50, 50)
         session.apply(lambda seg: _amplify(seg, g, allow_clip=False))
         return f"amplified {g} dB"
-    if name == "audacity_noise_reduction":
+    if name == "audio_noise_reduction":
         session.apply(lambda seg: _denoise(seg, session.sr))
         return "spectral denoise (local)"
-    if name == "audacity_compressor":
-        kw = dict(threshold_db=aud.num(args.get("threshold_db", -18), -60, 0),
-                  ratio=aud.num(args.get("ratio", 2.5), 1, 100),
-                  attack_ms=aud.num(args.get("attack_ms", 30), 0.1, 1000),
-                  release_ms=aud.num(args.get("release_ms", 150), 1, 2000),
-                  makeup_db=aud.num(args.get("makeup_db", 0), 0, 30),
-                  knee_db=aud.num(args.get("knee_db", 5), 0, 30),
-                  lookahead_ms=aud.num(args.get("lookahead_ms", 1), 0, 1000))
+    if name == "audio_compressor":
+        kw = dict(threshold_db=plan.num(args.get("threshold_db", -18), -60, 0),
+                  ratio=plan.num(args.get("ratio", 2.5), 1, 100),
+                  attack_ms=plan.num(args.get("attack_ms", 30), 0.1, 1000),
+                  release_ms=plan.num(args.get("release_ms", 150), 1, 2000),
+                  makeup_db=plan.num(args.get("makeup_db", 0), 0, 30),
+                  knee_db=plan.num(args.get("knee_db", 5), 0, 30),
+                  lookahead_ms=plan.num(args.get("lookahead_ms", 1), 0, 1000))
         session.apply(lambda seg: _compressor(seg, session.sr, **kw))
         return f"compressor {kw['ratio']}:1, threshold {kw['threshold_db']} dB"
-    if name == "audacity_limiter":
-        th = aud.num(args.get("threshold_db", -3), -30, 0)
-        ceil = aud.num(args.get("ceiling_db", -1), -30, 0)
-        rel = aud.num(args.get("release_ms", 20), 1, 1000)
+    if name == "audio_limiter":
+        th = plan.num(args.get("threshold_db", -3), -30, 0)
+        ceil = plan.num(args.get("ceiling_db", -1), -30, 0)
+        rel = plan.num(args.get("release_ms", 20), 1, 1000)
         session.apply(lambda seg: _limiter(seg, session.sr, th, ceil, rel))
         return f"limiter, ceiling {ceil} dB"
-    if name == "audacity_eq_curve":
+    if name == "audio_eq_curve":
         pts = args.get("points")
         session.apply(lambda seg: _eq_curve(seg, session.sr, pts))
         return f"EQ curve ({len(pts or [])} points)"
-    if name == "audacity_bass_treble":
-        bass = aud.num(args.get("bass_db", 0), -30, 30)
-        treble = aud.num(args.get("treble_db", 0), -30, 30)
-        gain = aud.num(args.get("gain_db", 0), -30, 30)
+    if name == "audio_bass_treble":
+        bass = plan.num(args.get("bass_db", 0), -30, 30)
+        treble = plan.num(args.get("treble_db", 0), -30, 30)
+        gain = plan.num(args.get("gain_db", 0), -30, 30)
         session.apply(lambda seg: _shelf_filter(seg, session.sr, bass, treble, gain))
         return f"bass {bass} dB, treble {treble} dB"
-    if name == "audacity_high_pass":
-        f = aud.num(args.get("frequency_hz", 80), 20, 2000)
+    if name == "audio_high_pass":
+        f = plan.num(args.get("frequency_hz", 80), 20, 2000)
         r = _rolloff(args)
         session.apply(lambda seg: _butter(seg, session.sr, f, "highpass", r))
         return f"high-pass {f} Hz"
-    if name == "audacity_low_pass":
-        f = aud.num(args.get("frequency_hz", 12000), 500, 20000)
+    if name == "audio_low_pass":
+        f = plan.num(args.get("frequency_hz", 12000), 500, 20000)
         r = _rolloff(args)
         session.apply(lambda seg: _butter(seg, session.sr, f, "lowpass", r))
         return f"low-pass {f} Hz"
-    if name in ("audacity_fade_in", "audacity_fade_out"):
+    if name in ("audio_fade_in", "audio_fade_out"):
         # Always applied at the project start/end, never shrinking the selection
         # so later steps still see the same range (avoids the 3.x fade hazard).
-        seconds = aud.num(args.get("seconds", 1 if name.endswith("in") else 2), 0.01, 60)
+        seconds = plan.num(args.get("seconds", 1 if name.endswith("in") else 2), 0.01, 60)
         which = "in" if name.endswith("in") else "out"
         session.x = _fade(session.x, session.sr, seconds, which)
         return f"fade {which} {seconds} s (project {'start' if which == 'in' else 'end'})"
-    if name == "audacity_truncate_silence":
-        kw = dict(threshold_db=aud.num(args.get("threshold_db", -40), -80, -20),
-                  min_silence_s=aud.num(args.get("min_silence_s", 0.5), 0.001, 60),
-                  keep_s=aud.num(args.get("keep_s", 0.3), 0, 60))
+    if name == "audio_truncate_silence":
+        kw = dict(threshold_db=plan.num(args.get("threshold_db", -40), -80, -20),
+                  min_silence_s=plan.num(args.get("min_silence_s", 0.5), 0.001, 60),
+                  keep_s=plan.num(args.get("keep_s", 0.3), 0, 60))
         session.apply(lambda seg: _truncate_silence(seg, session.sr, **kw), keep_selection=False)
         return f"truncated silence below {kw['threshold_db']} dB, now {session.duration():.2f} s"
-    if name == "audacity_export":
+    if name == "audio_export":
         if not session.source:
             raise ExecError("no source file to export from")
         requested = args.get("path")
         out = unique_output(session.source, requested)
         # channel count request: 1 or 2
-        ch = int(aud.num(args.get("channels", session.x.shape[1]), 1, 2))
+        ch = int(plan.num(args.get("channels", session.x.shape[1]), 1, 2))
         y = session.x
         if ch == 1 and y.shape[1] > 1:
             y = y.mean(axis=1, keepdims=True)
@@ -566,28 +479,30 @@ def _run_step(session, name, args):
     raise ExecError(f"unknown step {name}")
 
 
-def execute_plan(steps, source=None, on_step=None, open_in_audacity=False):
+def execute_plan(steps, source=None, on_step=None):
     """Run a list of normalize_step() dicts locally.
 
     on_step(index, state, result) is called for each step (running/ok/error/skipped).
-    Returns dict: ok, output, error, steps (updated), opened (Audacity exe or None).
+    Returns dict: ok, output, error, steps (updated).
     The source file is never overwritten.
     """
     session = Session()
     steps = [dict(st) for st in (steps or [])]
     source = str(Path(source).expanduser()) if source else None
-    has_import = any(st.get("tool") == "audacity_import_file" for st in steps)
+    has_import = any(plan.canonical_tool(st.get("tool") or "") == "audio_import_file" for st in steps)
     if source and not has_import:
-        steps.insert(0, aud.normalize_step("audacity_import_file", {"path": source}))
-    if not any(st.get("tool") == "audacity_import_file" for st in steps):
+        steps.insert(0, plan.normalize_step("audio_import_file", {"path": source}))
+    if not any(plan.canonical_tool(st.get("tool") or "") == "audio_import_file" for st in steps):
         if on_step:
             on_step(0, "error", "no audio file to process")
-        return {"ok": False, "output": "", "error": "no audio file to process", "steps": steps, "opened": None}
+        return {"ok": False, "output": "", "error": "no audio file to process", "steps": steps}
 
     final, output, err = "done", "", ""
     for k, st in enumerate(steps):
-        name, args = st.get("tool") or "", st.get("args") or {}
-        if not st.get("commands") and name != "audacity_import_file":
+        name = plan.canonical_tool(st.get("tool") or "")
+        args = st.get("args") or {}
+        st["tool"] = name
+        if not st.get("commands") and name != "audio_import_file":
             # normalize_step already rejected parameters; still try if we can run it
             if st.get("state") == "error" and st.get("result") and not name:
                 if on_step:
@@ -626,18 +541,10 @@ def execute_plan(steps, source=None, on_step=None, open_in_audacity=False):
             except Exception as e:
                 final, err = "failed", str(e)
     output = session.exported or ""
-    opened = None
-    if final == "done" and output and open_in_audacity:
-        try:
-            opened = launch_audacity4([output])
-        except Exception as e:
-            # processing succeeded; opening is best-effort
-            if not err:
-                err = f"processed, but could not open Audacity 4: {e}"
-    return {"ok": final == "done", "output": output, "error": err, "steps": steps, "opened": opened}
+    return {"ok": final == "done", "output": output, "error": err, "steps": steps}
 
 
-def run_self_test(tmp=None, open_in_audacity=False):
+def run_self_test(tmp=None):
     """Process the synthetic test file and assert the source is untouched."""
     import json
     import time
@@ -648,18 +555,17 @@ def run_self_test(tmp=None, open_in_audacity=False):
     # a path that would overwrite the source must be rewritten
     bad = src
     steps = [
-        aud.normalize_step("audacity_import_file", {"path": src}),
-        aud.normalize_step("audacity_select_all", {}),
-        aud.normalize_step("audacity_high_pass", {"frequency_hz": 80}),
-        aud.normalize_step("audacity_loudness_normalize", {"lufs": -14}),
-        aud.normalize_step("audacity_fade_in", {"seconds": 0.2}),
-        aud.normalize_step("audacity_fade_out", {"seconds": 0.5}),
-        aud.normalize_step("audacity_export", {"path": bad}),
+        plan.normalize_step("audio_import_file", {"path": src}),
+        plan.normalize_step("audio_select_all", {}),
+        plan.normalize_step("audio_high_pass", {"frequency_hz": 80}),
+        plan.normalize_step("audio_loudness_normalize", {"lufs": -14}),
+        plan.normalize_step("audio_fade_in", {"seconds": 0.2}),
+        plan.normalize_step("audio_fade_out", {"seconds": 0.5}),
+        plan.normalize_step("audio_export", {"path": bad}),
     ]
     t0 = time.time()
     log = []
-    res = execute_plan(steps, on_step=lambda i, s, r: log.append((i, s, r)),
-                       open_in_audacity=open_in_audacity)
+    res = execute_plan(steps, on_step=lambda i, s, r: log.append((i, s, r)))
     elapsed = time.time() - t0
     after = Path(src).read_bytes()
     intact = after == before
@@ -688,4 +594,4 @@ def run_self_test(tmp=None, open_in_audacity=False):
 
 if __name__ == "__main__":
     import sys
-    sys.exit(run_self_test(open_in_audacity="--open" in sys.argv))
+    sys.exit(run_self_test())

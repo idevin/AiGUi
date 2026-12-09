@@ -8,14 +8,14 @@ LRELEASE ?= $(firstword $(wildcard /usr/lib/qt6/bin/lrelease) lrelease)
 # Languages with a translation file i18n/ollama-kde_<lang>.ts (none shipped yet; English is the source).
 LANGS ?= $(patsubst i18n/ollama-kde_%.ts,%,$(wildcard i18n/ollama-kde_*.ts))
 
-.PHONY: all install uninstall run test test-audio test-dsp test-qml test-audacity test-image ts qm deb clean
+.PHONY: all install uninstall run test test-audio test-dsp test-qml test-image ts qm deb clean
 
 all:
 	@echo "Nothing to build (pure Python + QML). Use: make install | make deb | make run"
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py src/audio_analysis.py src/audacity_bridge.py src/dsp_executor.py src/image_gen.py src/project_index.py $(DESTDIR)$(APPDIR)/
+	install -m 0644 src/app.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py $(DESTDIR)$(APPDIR)/
 	install -d $(DESTDIR)$(APPDIR)/vendor
 	cp -a vendor/. $(DESTDIR)$(APPDIR)/vendor/
 	install -d $(DESTDIR)$(APPDIR)/i18n
@@ -51,9 +51,6 @@ test-dsp:
 
 test-qml:
 	QT_QPA_PLATFORM=offscreen python3 src/app.py --test-qml
-
-test-audacity:
-	python3 src/app.py --test-audacity
 
 test-image:
 	python3 src/app.py --test-image

@@ -231,7 +231,6 @@ QQC2.Popup {
 
         Kirigami.Separator { Layout.fillWidth: true; opacity: 0.4 }
 
-        AudacityIndicator { Layout.alignment: Qt.AlignLeft }
         StatusIndicator { Layout.alignment: Qt.AlignLeft }
 
         RowLayout {

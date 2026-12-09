@@ -9,8 +9,7 @@ Features:
 - a dark user interface only (the desktop light/dark scheme is ignored);
 - **audio analysis**: attach audio files and ask the model about them;
 - **processing plans**: the model proposes a chain of edits; after you click Run they are
-  executed in Audacity 3 through its scripting pipe. If Audacity is not connected, the same
-  steps are applied locally (ffmpeg / scipy) to a new file.
+  applied locally (ffmpeg / scipy) to a new file.
 
 ## Audio analysis
 
@@ -37,27 +36,15 @@ Speech transcription is optional: install `whisper.cpp-tools` and put a ggml mod
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)), or point
 `OLLAMA_KDE_WHISPER_MODEL` at a model file. Then enable the **Speech** switch.
 
-## Processing plans and Audacity 3
+## Processing plans
 
 The model can propose a processing chain (normalize, loudness, EQ, compressor, fades, export, …)
 through Ollama tool calling. If it writes the calls as text instead, they are parsed too.
 
 - Proposed calls appear as a plan card. **Nothing is executed until you click Run.**
-- The default backend is **Audacity 3.x** (the last line that still has a scripting API) via
-  `mod-script-pipe`. The official 3.7.x Linux AppImage is expected at `/opt/audacity3` and is
-  started with `/usr/local/bin/audacity3`. Debian Audacity 4 can stay installed; it is not
-  driven, because 4.0 does not ship a scripting pipe or Macro Manager yet.
-- After you click Run, the plan is sent to a connected Audacity 3 instance. Fades re-select the
-  whole project so later steps still apply to the full file. Effects that open a dialog
-  (for example Noise Reduction) are not in the whitelist.
-- If Audacity 3 is not running or the pipe is not connected, the same steps are applied
-  **locally** with ffmpeg, numpy and scipy. The source file is never overwritten; the result is
-  written next to it with a `_processed` suffix (or to the export path suggested by the model,
-  if that path is not the source). You can open the result in Audacity 3 afterwards.
-- The toolbar indicator shows whether Audacity 3 is running and whether the scripting pipe is
-  connected. Click it to start Audacity 3 and wait for the pipe. Stale FIFOs under `/tmp` are
-  removed only when no Audacity 3 process is running.
-- To force the local executor, set `OLLAMA_KDE_AUDACITY_BACKEND=dsp`.
+- After you click Run, the steps are applied **locally** with ffmpeg, numpy and scipy. The source
+  file is never overwritten; the result is written next to it with a `_processed` suffix (or to
+  the export path suggested by the model, if that path is not the source).
 
 The tool whitelist: import file, select all / time range, peak normalize, loudness normalization,
 amplify, compressor, limiter, Filter Curve EQ, bass/treble, high-pass, low-pass, fade in/out
@@ -97,10 +84,8 @@ Run `ollama-kde` or start **Ollama Chat** from the KDE menu. Ollama must be runn
 - Ollama URL: `OLLAMA_CHAT_URL` (default `http://127.0.0.1:11434`)
 - Data: `~/.local/share/ollama-kde/` (settings.json, chats/*.json)
 - Spectrogram cache: `~/.cache/ollama-kde/spectrograms/`
-- Shortcuts: Enter: send, Shift+Enter: new line, Esc: stop, Ctrl+N: new chat, Ctrl+O: attach audio
-- Environment: `OLLAMA_KDE_AUDACITY3` or `OLLAMA_KDE_AUDACITY` (Audacity 3 launcher, default
-  `/usr/local/bin/audacity3`), `OLLAMA_KDE_WHISPER_MODEL` (ggml model),
-  `OLLAMA_KDE_AUDACITY_BACKEND=dsp` (force the local ffmpeg/scipy executor)
+- Shortcuts: Enter: send, Shift+Enter: new line, Esc: stop, Ctrl+N: new chat, Ctrl+O: attach a file or folder
+- Environment: `OLLAMA_KDE_WHISPER_MODEL` (ggml model)
 
 ## Development
 
@@ -109,11 +94,9 @@ Run `ollama-kde` or start **Ollama Chat** from the KDE menu. Ollama must be runn
 - Install to /usr: `sudo make install` (`PREFIX=/usr/local` also works)
 - Audio analysis self-test on a generated test signal: `make test-audio`
   (`python3 src/app.py --test-audio [file] [--ask] [--execute]`; `--ask` also asks the model
-  for a processing plan, `--execute` runs that plan — through the Audacity 3 pipe when connected)
-- Local DSP plan executor (used automatically when the pipe is unavailable): `make test-dsp`
+  for a processing plan, `--execute` runs that plan locally)
+- Local DSP plan executor: `make test-dsp`
 - Offscreen QML smoke test (saves a window grab): `make test-qml`
-- Audacity 3 pipe roundtrip on a **fresh** instance (`make test-audacity`). The test refuses to
-  run if Audacity 3 is already open, so a user project is never modified.
 - Quick .deb: `make deb`
 - Debian package: `dpkg-buildpackage -us -uc -b` (needs debhelper)
 

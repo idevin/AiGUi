@@ -17,7 +17,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject
 from PySide6.QtQml import qmlRegisterSingletonType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import audacity_bridge as aud  # noqa: E402
+import audio_plan as aplan  # noqa: E402
 import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
@@ -117,16 +117,15 @@ SYSTEM_AUDIO = (
     "key confidence), say so. References: streaming -14 LUFS / true peak -1 dBTP, podcast -16 LUFS, "
     "broadcast EBU R128 -23 LUFS.")
 SYSTEM_TOOLS = (
-    "You have audacity_* tools for proposing an audio processing chain. Call them ONLY when the user asks to "
-    "process, open or export audio. Calls are not executed immediately: the app shows the user a plan made of all "
-    "your calls in order, and the user clicks \"Run\". The plan then runs in Audacity 3 through its scripting "
-    "pipe. If Audacity is not connected, the same steps are applied locally (ffmpeg / scipy) to a new file; the "
-    "source is never overwritten. So call the whole chain at once, in order: audacity_import_file (the absolute "
-    "file path from the report), audacity_select_all, then the effects, and audacity_export if needed (next to "
-    "the source file, with a _processed suffix — never the original path). Choose parameters from the analysis "
-    "report and briefly explain your choice in text. If no tools are needed, just answer.")
-# Keywords that enable the Audacity tools for a message (English plus Russian word stems).
-TOOL_HINT = re.compile(r"audacity|process|normali[sz]|noise|compress|equali[sz]|\beq\b|fade|export|loud|lufs|"
+    "You have audio_* tools for proposing an audio processing chain. Call them ONLY when the user asks to "
+    "process or export audio. Calls are not executed immediately: the app shows the user a plan made of all "
+    "your calls in order, and the user clicks \"Run\". The plan is then applied locally (ffmpeg / scipy) to a "
+    "new file; the source is never overwritten. So call the whole chain at once, in order: audio_import_file "
+    "(the absolute file path from the report), audio_select_all, then the effects, and audio_export if needed "
+    "(next to the source file, with a _processed suffix — never the original path). Choose parameters from the "
+    "analysis report and briefly explain your choice in text. If no tools are needed, just answer.")
+# Keywords that enable the audio processing tools for a message (English plus Russian word stems).
+TOOL_HINT = re.compile(r"process|normali[sz]|noise|compress|equali[sz]|\beq\b|fade|export|loud|lufs|"
                        r"limit|silence|pause|filter|bass|treble|master|"
                        r"аудасити|обработ|нормализ|шум|компресс|эквалайз|фейд|затух|нараст|экспорт|громк|лимит|"
                        r"паузы|тишин|фильтр|бас|мастер", re.I)
@@ -163,7 +162,7 @@ def parse_fallback_tools(text):
                     cleaned = cleaned.replace(m.group(0), "")
             except Exception:
                 continue
-    steps = [st for st in (aud.normalize_step(n, a) for n, a in calls) if st]
+    steps = [st for st in (aplan.normalize_step(n, a) for n, a in calls) if st]
     return steps, (cleaned.strip() if steps else text)
 
 
@@ -315,15 +314,13 @@ def _image_luma(img):
 
 
 class Worker(QObject):
-    """Signals from background threads (analysis, Audacity); delivered to the GUI thread as queued events."""
+    """Signals from background threads (analysis, plans); delivered to the GUI thread as queued events."""
     progress = Signal(str, float, str)
     analysisDone = Signal(str, object)
     analysisFailed = Signal(str, str)
     stepUpdate = Signal(str, int, str, str)
     planDone = Signal(str, str)
     planOutput = Signal(str, str)  # uid, output path
-    audStatus = Signal(str, str)
-    audResult = Signal(bool, str)
     comfyStatus = Signal(bool)
     imageDone = Signal(str, object)
     imageFailed = Signal(str, str)
@@ -608,7 +605,6 @@ class Backend(QObject):
     noticeOccurred = Signal(str)
     streamUpdated = Signal(str)       # reply text delta (for tests)
     replyFinished = Signal(str, str)  # (answer, error)
-    audacityChanged = Signal()
     transcribeChanged = Signal()
     planRunningChanged = Signal()
     analysisFinished = Signal(str, str)  # (uid, error), for tests
@@ -632,10 +628,7 @@ class Backend(QObject):
         self._body, self._t0 = None, 0.0
         self._tool_calls = []
         self._transcribe = False
-        self._aud_status, self._aud_info = "off", ""
         self._plan_running = False
-        self._aud_checking = False
-        self.pipe = aud.AudacityPipe()
         self.worker = Worker(self)
         self.worker.progress.connect(self._on_progress)
         self.worker.analysisDone.connect(self._on_analysis_done)
@@ -643,11 +636,9 @@ class Backend(QObject):
         self.worker.stepUpdate.connect(self._on_step)
         self.worker.planDone.connect(self._on_plan_done)
         self.worker.planOutput.connect(self._on_plan_output)
-        self.worker.audStatus.connect(self._on_aud_status)
         self._plan_output = {}
         self._ui_scale = 1.0
         self._applied_ui_scale = _APPLIED_UI_SCALE
-        self.worker.audResult.connect(lambda ok, t: self.errorOccurred.emit(t) if not ok else None)
         self.worker.comfyStatus.connect(self._on_comfy_status)
         self.worker.imageDone.connect(self._on_image_done)
         self.worker.imageFailed.connect(self._on_image_failed)
@@ -683,11 +674,6 @@ class Backend(QObject):
         self.status_timer.timeout.connect(self.checkStatus)
         self.status_timer.start()
         QTimer.singleShot(0, self.checkStatus)
-        self.aud_timer = QTimer(self)
-        self.aud_timer.setInterval(3000)
-        self.aud_timer.timeout.connect(self.checkAudacity)
-        self.aud_timer.start()
-        QTimer.singleShot(200, self.checkAudacity)
 
     # ---------- properties ----------
     def _get_models(self): return self._models
@@ -731,19 +717,6 @@ class Backend(QObject):
 
     def _get_wr(self): return bool(aa.whisper_status()["ready"])
     whisperReady = Property(bool, _get_wr, notify=transcribeChanged)
-
-    def _get_as(self): return self._aud_status
-    audacityStatus = Property(str, _get_as, notify=audacityChanged)
-
-    def _get_ai(self): return self._aud_info
-    audacityInfo = Property(str, _get_ai, notify=audacityChanged)
-
-    def _get_avail(self): return bool(aud.find_audacity())
-    audacityAvailable = Property(bool, _get_avail, notify=audacityChanged)
-
-    def _get_backend(self):
-        return (os.environ.get("OLLAMA_KDE_AUDACITY_BACKEND") or "auto").strip().lower() or "auto"
-    audacityBackend = Property(str, _get_backend, notify=audacityChanged)
 
     def _get_pr(self): return self._plan_running
     planRunning = Property(bool, _get_pr, notify=planRunningChanged)
@@ -832,7 +805,7 @@ class Backend(QObject):
     def restartAndApply(self):
         """Save ui_scale and relaunch this process so QT_SCALE_FACTOR takes effect."""
         self._save_settings()
-        test_flags = ("--test-qml", "--test-image", "--test-audio", "--test-dsp", "--test-audacity")
+        test_flags = ("--test-qml", "--test-image", "--test-audio", "--test-dsp")
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or any(a in sys.argv for a in test_flags):
             return
         exe = sys.executable
@@ -1140,7 +1113,7 @@ class Backend(QObject):
                 "think": self._think}
         tools = []
         if use_tools:
-            tools.extend(aud.ollama_tools())
+            tools.extend(aplan.ollama_tools())
         if project_tools:
             tools.extend(pidx.PROJECT_TOOLS)
         if tools:
@@ -1169,6 +1142,17 @@ class Backend(QObject):
                                  f"[Attached audio file \"{c.get('file')}\", path: {c.get('path')}]\n"
                                  f"Local analysis report (JSON):\n{aa.compact_report(c['report'])}"})
                 continue
+            if kind == "file":
+                c = m.get("card") or {}
+                name = c.get("file") or ""
+                fkind = c.get("fileKind") or "file"
+                block = f'[Attached {fkind} file "{name}", path: {c.get("path", "")}]'
+                if fkind == "text" and c.get("content"):
+                    block += "\n" + c["content"]
+                    if c.get("truncated"):
+                        block += "\n[truncated]"
+                hist.append({"role": "user", "content": block})
+                continue
             if kind == "folder":
                 card = m.get("card") or {}
                 name = card.get("folder") or ""
@@ -1190,7 +1174,7 @@ class Backend(QObject):
             if plan.get("steps"):
                 st = {"proposed": "proposed, waiting for confirmation", "done": "executed", "failed": "failed",
                       "rejected": "rejected by the user", "running": "running"}.get(plan.get("state"), "")
-                content = (content + f"\n\n[Audacity plan: {st}]\n" + aud.plan_summary(plan)).strip()
+                content = (content + f"\n\n[Processing plan: {st}]\n" + aplan.plan_summary(plan)).strip()
             if content:
                 hist.append({"role": m["msgRole"], "content": content})
         return hist, has_audio
@@ -1393,7 +1377,7 @@ class Backend(QObject):
             return
         self.render_timer.stop()
         ans = self._render()
-        steps = [st for st in (aud.normalize_step(n, a) for n, a in self._tool_calls) if st]
+        steps = [st for st in (aplan.normalize_step(n, a) for n, a in self._tool_calls) if st]
         if not steps and not self._aborted:
             steps, cleaned = parse_fallback_tools(ans)
             if steps:
@@ -1639,11 +1623,50 @@ class Backend(QObject):
 
     @Slot(str, result=bool)
     def attachPath(self, url):
-        """Attach a dropped or chosen path: a folder, or a supported audio file."""
+        """Attach a dropped or chosen path: a folder, audio, or a supported text/image file."""
         path = _local_path(url)
         if path and os.path.isdir(path):
             return self.attachFolder(url)
-        return self.attachAudio(url)
+        kind = _classify_attachment(Path(path)) if path and os.path.isfile(path) else None
+        if kind == "audio":
+            return self.attachAudio(url)
+        if kind in ("text", "image"):
+            return self.attachFile(url)
+        self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
+        return False
+
+    @Slot(str, result=bool)
+    def attachFile(self, url):
+        """Attach a text, code or image file and share it with the model as context."""
+        path = _local_path(url)
+        if not path or not os.path.isfile(path):
+            self.errorOccurred.emit(f"File not found: {url}")
+            return False
+        p = Path(path)
+        kind = _classify_attachment(p)
+        if kind not in ("text", "image"):
+            self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
+            return False
+        if kind == "text" and _looks_binary(p):
+            self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
+            return False
+        content, truncated = ("", False)
+        if kind == "text":
+            content, truncated = _read_text_snippet(p)
+        self._ensure_chat()
+        uid = uuid.uuid4().hex[:10]
+        card = {
+            "file": p.name,
+            "path": str(p),
+            "fileKind": kind,
+            "size_kb": round(p.stat().st_size / 1024, 1),
+            "content": content,
+            "truncated": truncated,
+        }
+        self.msgs.append({"msgRole": "user", "kind": "file", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True})
+        self._persist()
+        return True
 
     @Slot(str, result=bool)
     def attachFolder(self, url):
@@ -1871,123 +1894,19 @@ class Backend(QObject):
         if c and c.get("report"):
             self.copyText(json.dumps(c["report"], ensure_ascii=False, indent=1))
 
-    # ---------- Audacity 3 pipe (default) / local DSP fallback ----------
+    # ---------- local processing plans ----------
     def _plan_source(self, plan):
         for st in plan.get("steps") or []:
-            if st.get("tool") == "audacity_import_file":
-                p = (st.get("args") or {}).get("path")
-                if p:
-                    return p
+            if aplan.canonical_tool(st.get("tool") or "") == "audio_import_file":
+                pth = (st.get("args") or {}).get("path")
+                if pth:
+                    return pth
         for m in reversed(self.msgs.items):
             if m.get("kind") == "audio":
-                p = (m.get("card") or {}).get("path")
-                if p:
-                    return p
+                pth = (m.get("card") or {}).get("path")
+                if pth:
+                    return pth
         return None
-
-    @Slot()
-    def checkAudacity(self):
-        if self._aud_checking or self._plan_running or self._aud_status == "starting":
-            return
-        self._aud_checking = True
-        w, pipe = self.worker, self.pipe
-
-        def job():
-            try:
-                if not aud.audacity3_running():
-                    if aud.AudacityPipe.pipes_exist():
-                        aud.clean_stale_pipes()
-                        pipe.close()
-                    exe = aud.find_audacity()
-                    if not exe:
-                        hint = "Audacity 3 is not installed (expected /usr/local/bin/audacity3)"
-                    elif aud.script_pipe_enabled() is False:
-                        hint = "Enable mod-script-pipe: Edit > Preferences > Modules"
-                    else:
-                        hint = "Audacity 3 is not running"
-                    w.audStatus.emit("off", hint)
-                    return
-                if pipe.alive():
-                    w.audStatus.emit("connected", "mod-script-pipe connected")
-                elif aud.AudacityPipe.pipes_exist():
-                    w.audStatus.emit("off", "Audacity 3 is running but the scripting pipe does not respond")
-                else:
-                    w.audStatus.emit("off", "Audacity 3 is running; waiting for mod-script-pipe")
-            except Exception as e:
-                w.audStatus.emit("off", str(e))
-        threading.Thread(target=job, daemon=True).start()
-
-    def _on_aud_status(self, st, info):
-        self._aud_checking = False
-        if (st, info) != (self._aud_status, self._aud_info):
-            self._aud_status, self._aud_info = st, info
-            self.audacityChanged.emit()
-
-    @Slot()
-    def launchAudacity(self):
-        if self._aud_status == "starting":
-            return
-        self._on_aud_status("starting", "starting Audacity 3…")
-        w, pipe = self.worker, self.pipe
-
-        def job():
-            try:
-                exe, _started = aud.launch_audacity(wait=30, pipe=pipe)
-                if pipe.alive() or pipe.connect():
-                    w.audStatus.emit("connected", f"mod-script-pipe connected ({os.path.basename(exe)})")
-                else:
-                    w.audStatus.emit("off", "Audacity 3 started but the scripting pipe is not ready")
-            except Exception as e:
-                w.audStatus.emit("off", str(e))
-        threading.Thread(target=job, daemon=True, name="launch-audacity3").start()
-
-    def _open_in_audacity3(self, path):
-        """Import into a connected Audacity 3, or launch it with the file."""
-        pipe, w = self.pipe, self.worker
-        if pipe.alive() or pipe.connect():
-            cmd = aud.normalize_step("audacity_import_file", {"path": path})["commands"][0]
-
-            def job():
-                try:
-                    ok, txt = pipe.command(cmd)
-                    last = (txt.splitlines() or [""])[-1]
-                    w.audResult.emit(ok, "Audacity 3: " + last)
-                except Exception as e:
-                    w.audResult.emit(False, f"Audacity 3: {e}")
-            threading.Thread(target=job, daemon=True).start()
-            return
-        exe = aud.find_audacity()
-        if not exe:
-            raise aud.BridgeError("Audacity 3 is not installed")
-        env = os.environ.copy()
-        if not env.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
-            env["DISPLAY"] = ":0"
-        subprocess = __import__("subprocess")
-        subprocess.Popen([exe, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
-
-    @Slot(str)
-    def openInAudacity(self, uid):
-        i, c = self._card(uid)
-        if not c or not c.get("path"):
-            return
-        try:
-            self._open_in_audacity3(c["path"])
-        except Exception as e:
-            self.errorOccurred.emit(str(e))
-
-    @Slot(str)
-    def openPlanOutput(self, uid):
-        i = self.msgs.row_of(uid)
-        if i < 0:
-            return
-        path = (self.msgs.items[i].get("plan") or {}).get("output")
-        if not path:
-            return
-        try:
-            self._open_in_audacity3(path)
-        except Exception as e:
-            self.errorOccurred.emit(str(e))
 
     def _set_plan_running(self, v):
         if v != self._plan_running:
@@ -1996,7 +1915,7 @@ class Backend(QObject):
 
     @Slot(str)
     def executePlan(self, uid):
-        """Execute a plan. Only called when the user clicks Run."""
+        """Execute a plan locally. Only called when the user clicks Run."""
         i = self.msgs.row_of(uid)
         if i < 0 or self._plan_running:
             return
@@ -2005,60 +1924,18 @@ class Backend(QObject):
             return
         for st in plan["steps"]:
             st["state"], st["result"] = "pending", ""
+            st["tool"] = aplan.canonical_tool(st.get("tool") or "")
         plan["state"] = "running"
         plan.pop("output", None)
         plan.pop("backend", None)
         self.msgs.update_uid(uid, plan=plan)
         self._set_plan_running(True)
-        pipe, w = self.pipe, self.worker
+        w = self.worker
         steps = plan["steps"]
         source = self._plan_source(plan)
-        force = self.audacityBackend
 
         def job():
-            use_pipe = False
-            if force != "dsp":
-                try:
-                    use_pipe = bool(pipe.alive() or pipe.connect())
-                except Exception:
-                    use_pipe = False
-            if use_pipe:
-                final, output = "done", ""
-                for k, st in enumerate(steps):
-                    if not st.get("commands"):
-                        w.stepUpdate.emit(uid, k, "error", st.get("result") or "invalid parameters")
-                        final = "failed"
-                        break
-                    w.stepUpdate.emit(uid, k, "running", "")
-                    out, ok = [], True
-                    try:
-                        for cmd in st["commands"]:
-                            cok, txt = pipe.command(cmd, timeout=600)
-                            last = [ln for ln in txt.splitlines() if ln.strip()]
-                            out.append(last[-1] if last else "")
-                            if not cok:
-                                ok = False
-                                out = [" ".join(last[-3:])]
-                                break
-                    except Exception as e:
-                        ok, out = False, [str(e)]
-                    msg = "; ".join(o for o in out if o)[:300]
-                    w.stepUpdate.emit(uid, k, "ok" if ok else "error", msg)
-                    if ok and st.get("tool") == "audacity_export":
-                        output = (st.get("args") or {}).get("path") or output
-                    if not ok:
-                        final = "failed"
-                        for j in range(k + 1, len(steps)):
-                            w.stepUpdate.emit(uid, j, "skipped", "skipped")
-                        break
-                w.planOutput.emit(uid, json.dumps({"output": output or "", "backend": "pipe"}))
-                w.planDone.emit(uid, final)
-                return
-            if force == "pipe":
-                w.planOutput.emit(uid, json.dumps({"output": "", "backend": ""}))
-                # Should not happen often: treat as DSP fallback unless explicitly pipe-only.
-            res = dsp.execute_plan(steps, source=source, on_step=lambda k, s, r: w.stepUpdate.emit(uid, k, s, r),
-                                   open_in_audacity=False)
+            res = dsp.execute_plan(steps, source=source, on_step=lambda k, s, r: w.stepUpdate.emit(uid, k, s, r))
             w.planOutput.emit(uid, json.dumps({"output": res.get("output") or "", "backend": "dsp"}))
             w.planDone.emit(uid, "done" if res["ok"] else "failed")
 
@@ -2177,7 +2054,7 @@ def run_audio_test(path=None, ask=False, execute=False):
         print(json.dumps(c["report"], ensure_ascii=False, indent=1))
         print(f"[test] waveform={len(c['waveform'])} spectrogram={c['spectrogram']}")
         if ask:
-            b.send(os.environ.get("TEST_PROMPT", "Process this file in Audacity for streaming: normalize loudness "
+            b.send(os.environ.get("TEST_PROMPT", "Process this file for streaming: normalize loudness "
                                   "to -14 LUFS, remove rumble below 80 Hz, add a 2 second fade out and export it."))
         else:
             app.quit()
@@ -2245,110 +2122,16 @@ def run_audio_test(path=None, ask=False, execute=False):
             if outcome != "done":
                 fails.append(f"plan execution {outcome!r}")
                 ok = False
-            elif exec_plan.get("backend") != "pipe":
-                fails.append(f"expected pipe execution, got {exec_plan.get('backend')!r}")
+            elif exec_plan.get("backend") != "dsp":
+                fails.append(f"expected local execution, got {exec_plan.get('backend')!r}")
                 ok = False
     print(f"[test] result={'OK' if ok else 'FAIL'} {fails}")
     return 0 if ok else 1
 
 
-def run_audacity_test():
-    """Safe Audacity 3 pipe roundtrip: only starts a fresh instance, never touches an existing project.
-
-    If Audacity 3 is already running, abort (exit 3) so a user project is not modified.
-    The instance this test starts is closed with Close/Exit; RemoveTracks is never used.
-    """
-    import tempfile
-    if aud.audacity3_running():
-        print("[test] REFUSED: Audacity 3 is already running; not touching a possible user project")
-        return 3
-    d = Path(tempfile.mkdtemp(prefix="ollama-kde-aud-"))
-    src = aa.make_test_file(str(d / "aud-test.wav"))
-    out = d / "aud-test_processed.wav"
-    src_bytes = Path(src).read_bytes()
-    aud.clean_stale_pipes()
-    pipe = aud.AudacityPipe()
-    try:
-        exe, started = aud.launch_audacity(wait=45, pipe=pipe)
-    except Exception as e:
-        print("[test] could not start Audacity 3:", e)
-        return 2
-    if not started:
-        print("[test] REFUSED: did not start a fresh Audacity 3 instance")
-        pipe.close()
-        return 3
-    print(f"[test] started {exe}, testing SelectAll and a processing plan in a new empty project")
-    # Fresh instance already has an empty unsaved project (do not send New:, it can hang
-    # on a dialog under Xvfb). The first pipe command after launch may time out; that is
-    # ignored. SelectAll is verified live after import, once the script server is ready.
-    select_all_ok = False
-    try:
-        ok, txt = pipe.command("Help: CommandName=Help", timeout=6)
-        print(f"[test] warmup Help: ok={ok} {(txt.splitlines() or [''])[-1][:100]}")
-    except Exception as e:
-        print(f"[test] warmup Help: {e}")
-
-    plan = [("audacity_import_file", {"path": src}), ("audacity_select_all", {}),
-            ("audacity_high_pass", {"frequency_hz": 80}), ("audacity_normalize", {"peak_db": -1}),
-            ("audacity_loudness_normalize", {"lufs": -14}),
-            ("audacity_fade_in", {"seconds": 0.2}), ("audacity_fade_out", {"seconds": 0.5}),
-            ("audacity_export", {"path": str(out)})]
-    bad = 0
-    for name, args in plan:
-        st = aud.normalize_step(name, args)
-        for cmd in st["commands"]:
-            t0 = time.time()
-            try:
-                ok, txt = pipe.command(cmd, timeout=120)
-            except Exception as e:
-                ok, txt = False, str(e)
-            last = [ln for ln in txt.splitlines() if ln.strip()]
-            print(f"[{'OK ' if ok else 'ERR'}] {time.time() - t0:5.2f}s {cmd[:90]}  ->  {' | '.join(last[-2:])[:160]}")
-            bad += 0 if ok else 1
-            if ok and cmd.startswith("SelectAll:"):
-                select_all_ok = True
-    exists = out.exists() and out.stat().st_size > 1000
-    intact = Path(src).read_bytes() == src_bytes
-    lufs = None
-    if exists:
-        rep = aa.analyze(str(out))["report"]
-        lufs = rep["loudness"]["integrated_lufs"]
-        print(f"[test] exported {out} ({out.stat().st_size} B): LUFS={lufs} "
-              f"TP={rep['peaks']['true_peak_dbtp']} dur={rep['format'].get('duration_s')}")
-    # Leave the instance we started; never RemoveTracks (that would be unsafe on a user project).
-    # Exit: may close the pipe before a reply. If the process we started lingers, reap it.
-    try:
-        ok, txt = pipe.command("Exit:", timeout=15)
-        print(f"[{'OK ' if ok else 'ERR'}] Exit: -> {(txt.splitlines() or [''])[-1][:120]}")
-    except Exception as e:
-        print(f"[ERR] Exit: -> {e}")
-    pipe.close()
-    deadline = time.time() + 8
-    while time.time() < deadline and aud.audacity3_running():
-        time.sleep(0.4)
-    if started and aud.audacity3_running():
-        for pid in aud.audacity3_pids():
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
-        time.sleep(1)
-        for pid in aud.audacity3_pids():
-            try:
-                os.kill(pid, 9)
-            except OSError:
-                pass
-    still = aud.audacity3_running()
-    if started and not still:
-        aud.clean_stale_pipes()
-    print(f"[test] errors={bad} exported={exists} source_intact={intact} select_all={select_all_ok} still_running={still} lufs={lufs}")
-    return 0 if bad == 0 and exists and intact and select_all_ok and not still else 1
-
-
-
 def run_dsp_test():
-    """Local processing-plan executor (no Audacity required)."""
-    return dsp.run_self_test(open_in_audacity=False)
+    """Local processing-plan executor."""
+    return dsp.run_self_test()
 
 
 def run_qml_test(grab_dir=None):
@@ -2436,7 +2219,7 @@ def run_qml_test(grab_dir=None):
             backend._chats = [
                 {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
                 {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
-                {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
+                {"id": "s3", "title": "Audio mix plan", "when": "28 Nov 09:15", "updated": 1},
             ]
             backend.chatsChanged.emit()
 
@@ -2488,7 +2271,7 @@ def run_qml_test(grab_dir=None):
                                 backend._chats = [
                                     {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
                                     {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
-                                    {"id": "s3", "title": "Audacity mix plan", "when": "28 Nov 09:15", "updated": 1},
+                                    {"id": "s3", "title": "Audio mix plan", "when": "28 Nov 09:15", "updated": 1},
                                 ]
                                 backend._sidebar = backend._build_sidebar(backend._chats)
                                 backend.chatsChanged.emit()
@@ -2970,8 +2753,6 @@ def main():
         sys.exit(run_dsp_test())
     if "--test-qml" in sys.argv:
         sys.exit(run_qml_test(_arg("--grab")))
-    if "--test-audacity" in sys.argv:
-        sys.exit(run_audacity_test())
     if "--test-image" in sys.argv:
         sys.exit(run_image_test(_arg("--grab"), prompt=_arg("--prompt")))
     if "--test-hybrid" in sys.argv:

@@ -354,9 +354,12 @@ Item {
 
     FileDialog {
         id: fileDialog
-        title: qsTr("Attach audio file")
+        title: qsTr("Attach file")
         fileMode: FileDialog.OpenFiles
-        nameFilters: [qsTr("Audio files (*.wav *.flac *.mp3 *.ogg *.oga *.opus *.m4a *.aac *.aiff *.aif)"), qsTr("All files (*)")]
+        nameFilters: [
+            qsTr("Supported files (*.txt *.md *.py *.js *.ts *.json *.yml *.yaml *.qml *.c *.cpp *.h *.go *.rs *.java *.sh *.html *.css *.png *.jpg *.jpeg *.webp *.gif *.svg *.wav *.flac *.mp3 *.ogg *.m4a)"),
+            qsTr("All files (*)")
+        ]
         onAccepted: view.attachUrls(selectedFiles)
     }
 

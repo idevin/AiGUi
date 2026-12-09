@@ -11,7 +11,7 @@ Package: ollama-kde
 Architecture: all
 Depends: ${misc:Depends}, python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, python3-numpy, python3-scipy, ffmpeg, libqt6svg6, qml6-module-qtquick-dialogs
 Recommends: qml6-module-org-kde-desktop, plasma-integration, python3-librosa
-Suggests: ollama, audacity, whisper.cpp-tools
+Suggests: ollama, whisper.cpp-tools
 Description: native KDE chat client for a local Ollama server
  Qt 6 / QML / Kirigami desktop application to chat with models served by
  Ollama: model picker, streaming answers, local chat history, markdown with
@@ -21,5 +21,4 @@ Description: native KDE chat client for a local Ollama server
  true peak, clipping, dynamics, noise floor, silence, spectrum, tempo, key,
  optional speech transcription); the report is given to the model as
  context. The model can propose a processing chain that, after the user
- confirms it, is executed in Audacity 3 (scripting pipe) or, if the pipe
- is not connected, applied locally to a new file.
+ confirms it, is applied locally to a new file.
