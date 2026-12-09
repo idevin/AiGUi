@@ -140,18 +140,20 @@ Item {
 
                 QQC2.AbstractButton {
                     id: thinkHeader
+                    objectName: "thinkingHeader"
                     Layout.fillWidth: true
+                    padding: 0
+                    leftPadding: 0
                     hoverEnabled: true
+                    Accessible.name: thinkBox.live ? qsTr("Thinking") : qsTr("Thoughts")
                     onClicked: { thinkBox.userSet = true; thinkBox.userExpanded = !thinkBox.expanded }
+                    background: Rectangle {
+                        radius: 6
+                        color: thinkHeader.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.smallSpacing
-                        Kirigami.Icon {
-                            source: "arrow-right"
-                            implicitWidth: Kirigami.Units.iconSizes.small
-                            implicitHeight: Kirigami.Units.iconSizes.small
-                            rotation: thinkBox.expanded ? 90 : 0
-                            Behavior on rotation { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.InOutCubic } }
-                        }
                         Kirigami.Icon {
                             source: "lightbulb"
                             implicitWidth: Kirigami.Units.iconSizes.small
@@ -218,18 +220,19 @@ Item {
                         Layout.fillWidth: true
                         spacing: 2
                         QQC2.AbstractButton {
+                            id: toolHeader
                             Layout.fillWidth: true
+                            padding: 0
+                            leftPadding: 0
                             hoverEnabled: true
                             onClicked: toolLine.expanded = !toolLine.expanded
+                            background: Rectangle {
+                                radius: 6
+                                color: toolHeader.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
                             contentItem: RowLayout {
                                 spacing: 6
-                                Kirigami.Icon {
-                                    source: "arrow-right"
-                                    implicitWidth: 12
-                                    implicitHeight: 12
-                                    rotation: toolLine.expanded ? 90 : 0
-                                    opacity: 0.65
-                                }
                                 QQC2.Label {
                                     Layout.fillWidth: true
                                     text: {
@@ -246,7 +249,7 @@ Item {
                         TextEdit {
                             visible: toolLine.expanded
                             Layout.fillWidth: true
-                            Layout.leftMargin: 18
+                            Layout.leftMargin: 0
                             text: toolLine.modelData.result || ""
                             readOnly: true
                             selectByMouse: true

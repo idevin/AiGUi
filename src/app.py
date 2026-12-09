@@ -2588,10 +2588,48 @@ def run_qml_test(grab_dir=None):
                                                     if not _ok_dark(fok, fluma, "model-finished"):
                                                         app.quit()
                                                         return
-                                                    result["ok"] = True
-                                                    result["err"] = ""
-                                                    print(f"[test] qml root={type(win).__name__}", flush=True)
-                                                    app.quit()
+                                                    backend.msgs.reset([
+                                                        {"msgRole": "user", "msgText": "Explain the index",
+                                                         "segments": [], "streaming": False, "isNew": False, "kind": "text"},
+                                                        {"msgRole": "assistant",
+                                                         "msgText": "The project index is stored locally.",
+                                                         "thinking": "The user asks about the index. It lives in SQLite under the data folder.",
+                                                         "segments": split_segments("The project index is stored locally."),
+                                                         "streaming": False, "isNew": False,
+                                                         "modelName": "qwen3:8b", "uid": "think1"},
+                                                    ])
+
+                                                    def grab_thinking_collapsed():
+                                                        cimg = win.grabWindow()
+                                                        cok, cluma, cdest = _save(cimg, "qml-dark-thinking-collapsed.png")
+                                                        if not _ok_dark(cok, cluma, "thinking-collapsed"):
+                                                            app.quit()
+                                                            return
+                                                        headers = []
+                                                        def walk(item):
+                                                            if item.objectName() == "thinkingHeader":
+                                                                headers.append(item)
+                                                            for ch in item.childItems():
+                                                                walk(ch)
+                                                        walk(win.contentItem())
+                                                        from PySide6.QtCore import QMetaObject
+                                                        clicked = []
+                                                        for h in headers:
+                                                            if h.isVisible() and h.width() > 0:
+                                                                clicked.append(bool(QMetaObject.invokeMethod(h, "click")))
+                                                        print(f"[test] thinking visible clicks={clicked} total={len(headers)}", flush=True)
+                                                        def grab_thinking_expanded():
+                                                            eimg = win.grabWindow()
+                                                            eok, eluma, edest = _save(eimg, "qml-dark-thinking-expanded.png")
+                                                            if not _ok_dark(eok, eluma, "thinking-expanded"):
+                                                                app.quit()
+                                                                return
+                                                            result["ok"] = True
+                                                            result["err"] = ""
+                                                            print(f"[test] thinking headers={len(headers)}", flush=True)
+                                                            app.quit()
+                                                        QTimer.singleShot(500, grab_thinking_expanded)
+                                                    QTimer.singleShot(500, grab_thinking_collapsed)
                                                 QTimer.singleShot(500, grab_finished)
                                             QTimer.singleShot(500, grab_streaming)
                                         QTimer.singleShot(500, grab_hybrid_settings)
