@@ -107,21 +107,19 @@ Item {
             spacing: Kirigami.Units.smallSpacing
 
             RowLayout {
+                id: assistantHeader
+                // The assistant icon is gone. Keep this row only for the typing dots or the token stats.
+                readonly property bool showTyping: msg.streaming && msg.msgText.length === 0 && msg.thinking.length === 0
+                readonly property bool showStats: msg.stats.length > 0 && !msg.streaming
+                visible: showTyping || showStats
                 spacing: Kirigami.Units.smallSpacing
-                Kirigami.Icon {
-                    source: appIconPath
-                    implicitWidth: Kirigami.Units.iconSizes.small
-                    implicitHeight: Kirigami.Units.iconSizes.small
-                }
-                // Model name lives next to the sidebar settings icon, not in the message header.
                 TypingIndicator {
-                    visible: msg.streaming && msg.msgText.length === 0 && msg.thinking.length === 0
+                    visible: assistantHeader.showTyping
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.leftMargin: Kirigami.Units.smallSpacing
                 }
                 QQC2.Label {
                     text: msg.stats
-                    visible: text.length > 0 && !msg.streaming
+                    visible: assistantHeader.showStats
                     opacity: 0.5
                     font: Kirigami.Theme.smallFont
                 }
