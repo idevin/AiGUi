@@ -199,9 +199,10 @@ Rectangle {
                 id: sidebarModelName
                 objectName: "sidebarModelName"
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
+                Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                horizontalAlignment: Text.AlignRight
                 text: backend.currentModel || ""
-                elide: Text.ElideRight
+                elide: Text.ElideLeft
                 opacity: 0.55
                 font: Kirigami.Theme.smallFont
                 QQC2.ToolTip.visible: modelNameHover.hovered && text.length > 0
