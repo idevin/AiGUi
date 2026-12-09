@@ -113,10 +113,11 @@ Item {
                     implicitWidth: Kirigami.Units.iconSizes.small
                     implicitHeight: Kirigami.Units.iconSizes.small
                 }
-                QQC2.Label {
-                    text: msg.modelName || qsTr("assistant")
-                    font.weight: Font.DemiBold
-                    opacity: 0.75
+                // Model name lives next to the sidebar settings icon, not in the message header.
+                TypingIndicator {
+                    visible: msg.streaming && msg.msgText.length === 0 && msg.thinking.length === 0
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
                 }
                 QQC2.Label {
                     text: msg.stats
@@ -124,12 +125,6 @@ Item {
                     opacity: 0.5
                     font: Kirigami.Theme.smallFont
                 }
-            }
-
-            TypingIndicator {
-                visible: msg.streaming && msg.msgText.length === 0 && msg.thinking.length === 0
-                topPadding: Kirigami.Units.largeSpacing
-                bottomPadding: Kirigami.Units.smallSpacing
             }
 
             // ----- thinking -----

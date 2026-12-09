@@ -182,16 +182,33 @@ Rectangle {
             }
         }
 
-        AnimeIconButton {
-            id: settingsBtn
-            objectName: "settingsButton"
-            Layout.alignment: Qt.AlignLeft
+        RowLayout {
+            Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.smallSpacing
-            text: qsTr("Settings")
-            iconSource: (typeof settingsIconPath !== "undefined") ? settingsIconPath : ""
-            hoverRotation: 45
-            glyphScale: 0.72
-            onClicked: settingsPopup.open()
+            spacing: Kirigami.Units.smallSpacing
+            AnimeIconButton {
+                id: settingsBtn
+                objectName: "settingsButton"
+                text: qsTr("Settings")
+                iconSource: (typeof settingsIconPath !== "undefined") ? settingsIconPath : ""
+                hoverRotation: 45
+                glyphScale: 0.72
+                onClicked: settingsPopup.open()
+            }
+            QQC2.Label {
+                id: sidebarModelName
+                objectName: "sidebarModelName"
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+                text: backend.currentModel || ""
+                elide: Text.ElideRight
+                opacity: 0.55
+                font: Kirigami.Theme.smallFont
+                QQC2.ToolTip.visible: modelNameHover.hovered && text.length > 0
+                QQC2.ToolTip.text: text
+                HoverHandler { id: modelNameHover }
+                TapHandler { onTapped: settingsPopup.open() }
+            }
         }
     }
 

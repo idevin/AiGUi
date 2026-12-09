@@ -2548,13 +2548,52 @@ def run_qml_test(grab_dir=None):
                                             if not _ok_dark(hok, hluma, "hybrid-settings"):
                                                 app.quit()
                                                 return
-                                            result["ok"] = True
-                                            result["err"] = ""
-                                            print(f"[test] qml root={type(win).__name__} "
-                                                  f"plus={PLUS_ICON} search={SEARCH_ICON} settings={SETTINGS_ICON} "
-                                                  f"clock={EMPTY_CLOCK_ICON} send={SEND_ARROW_ICON} "
-                                                  f"attach={ATTACH_FILE_ICON}", flush=True)
-                                            app.quit()
+                                            settings_pop.setProperty("previewOpen", False)
+                                            settings_pop.setProperty("previewState", 0)
+                                            backend._current_model = "qwen3:30b-a3b-fast"
+                                            backend.currentModelChanged.emit()
+                                            backend.msgs.reset([
+                                                {"msgRole": "user", "msgText": "Where is the ComfyUI client?",
+                                                 "segments": [], "streaming": False, "isNew": False, "kind": "text"},
+                                                {"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                                                 "streaming": True, "isNew": False, "modelName": "qwen3:30b-a3b-fast",
+                                                 "uid": "stream1"},
+                                            ])
+
+                                            def grab_streaming():
+                                                simg = win.grabWindow()
+                                                sok, sluma, sdest = _save(simg, "qml-dark-model-streaming.png")
+                                                if not _ok_dark(sok, sluma, "model-streaming"):
+                                                    app.quit()
+                                                    return
+                                                # crop bottom-left sidebar footer
+                                                crop = simg.copy(0, max(0, simg.height() - 140), min(420, simg.width()), 140)
+                                                cok = bool(crop.save(str(_dir() / "qml-dark-settings-model.png")))
+                                                print(f"[test] grab qml-dark-settings-model.png: saved={cok}", flush=True)
+                                                backend.msgs.reset([
+                                                    {"msgRole": "user", "msgText": "Where is the ComfyUI client?",
+                                                     "segments": [], "streaming": False, "isNew": False, "kind": "text"},
+                                                    {"msgRole": "assistant",
+                                                     "msgText": "The ComfyUI client is in src/image_gen.py.",
+                                                     "thinking": "",
+                                                     "segments": split_segments("The ComfyUI client is in src/image_gen.py."),
+                                                     "streaming": False, "isNew": False,
+                                                     "modelName": "qwen3:30b-a3b-fast",
+                                                     "stats": "42 tokens · 18.0 tok/s", "uid": "done1"},
+                                                ])
+
+                                                def grab_finished():
+                                                    fimg = win.grabWindow()
+                                                    fok, fluma, fdest = _save(fimg, "qml-dark-model-finished.png")
+                                                    if not _ok_dark(fok, fluma, "model-finished"):
+                                                        app.quit()
+                                                        return
+                                                    result["ok"] = True
+                                                    result["err"] = ""
+                                                    print(f"[test] qml root={type(win).__name__}", flush=True)
+                                                    app.quit()
+                                                QTimer.singleShot(500, grab_finished)
+                                            QTimer.singleShot(500, grab_streaming)
                                         QTimer.singleShot(500, grab_hybrid_settings)
                                     QTimer.singleShot(500, grab_sidebar_split)
                                 QTimer.singleShot(400, grab_sidebar_default)
