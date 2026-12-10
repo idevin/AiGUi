@@ -253,9 +253,9 @@ QQC2.Popup {
                 background: Rectangle {
                     implicitHeight: Theme.inputHeight
                     radius: 8
-                    color: restartBtn.down ? Qt.darker(Kirigami.Theme.highlightColor, 1.15)
-                                           : (restartBtn.hovered ? Qt.lighter(Kirigami.Theme.highlightColor, 1.08)
-                                                                 : Kirigami.Theme.highlightColor)
+                    color: restartBtn.down ? Qt.darker(Theme.accent, 1.15)
+                                           : (restartBtn.hovered ? Qt.lighter(Theme.accent, 1.08)
+                                                                 : Theme.accent)
                 }
                 contentItem: QQC2.Label {
                     text: restartBtn.text

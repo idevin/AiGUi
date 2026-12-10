@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 // Card for an attached audio file: analysis progress, animated waveform,
 // spectrogram, key metrics and actions.
@@ -16,9 +17,9 @@ Rectangle {
 
     implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
     radius: Kirigami.Units.largeSpacing
-    color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.07)
+    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.07)
     border.width: 1
-    border.color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.35)
+    border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
 
     function n(v, digits, unit) {
         if (v === undefined || v === null) return "—"
@@ -193,7 +194,7 @@ Rectangle {
                         Rectangle { anchors.fill: parent; radius: height / 2; color: Kirigami.Theme.textColor; opacity: 0.08 }
                         Rectangle {
                             height: parent.height; radius: height / 2
-                            color: Kirigami.Theme.highlightColor
+                            color: Theme.accent
                             width: card.done ? parent.width * Math.min(1, modelData.v / 100) : 0
                             Behavior on width { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
                         }

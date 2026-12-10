@@ -145,9 +145,9 @@ Item {
                 anchors.fill: parent
                 anchors.margins: Kirigami.Units.largeSpacing
                 radius: Kirigami.Units.largeSpacing * 2
-                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.12)
+                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
                 border.width: 2
-                border.color: Kirigami.Theme.highlightColor
+                border.color: Theme.accent
                 opacity: drop.containsDrag ? 1 : 0
                 visible: opacity > 0
                 scale: drop.containsDrag ? 1 : 0.96
@@ -246,7 +246,7 @@ Item {
                             background: Rectangle {
                                 radius: Kirigami.Units.largeSpacing / 1.5
                                 color: mi.down ? Qt.rgba(1, 1, 1, 0.14)
-                                     : mi.hovered ? Qt.rgba(0.24, 0.90, 0.94, 0.12)
+                                     : mi.hovered ? Theme.accentSoft
                                      : "transparent"
                                 border.width: mi.hovered ? 1 : 0
                                 border.color: Qt.rgba(1, 1, 1, 0.10)

@@ -183,8 +183,8 @@ def _dark_palette():
     window, view, alt = QColor("#1b1b1b"), QColor("#141414"), QColor("#242424")
     button, mid = QColor("#2b2b2b"), QColor("#3a3a3a")
     text, disabled, placeholder = QColor("#ececec"), QColor("#8a8a8a"), QColor("#8f8f8f")
-    highlight, highlighted = QColor("#3daee9"), QColor("#ffffff")
-    tooltip, link, visited = QColor("#2a2a2a"), QColor("#7ec8f5"), QColor("#c5a3e0")
+    highlight, highlighted = QColor("#C62E3A"), QColor("#ffffff")
+    tooltip, link, visited = QColor("#2a2a2a"), QColor("#f07178"), QColor("#c97a80")
     roles = {
         QPalette.ColorRole.Window: window,
         QPalette.ColorRole.WindowText: text,
@@ -651,6 +651,7 @@ class Backend(QObject):
         self._indexes = {}
         self._watchers = {}
         self._collapsed_projects = set()
+        self._archived_expanded = False
         self._sidebar = []
         self._embed_pref = ""
         self._index_status = ""
@@ -738,16 +739,19 @@ class Backend(QObject):
 
     def _build_sidebar(self, chats):
         """Flat chat list unless at least one project exists; then Projects / Chats sections."""
+        archived = [c for c in chats if c.get("archived")]
+        active = [c for c in chats if not c.get("archived")]
         projects = {}
         plain = []
-        for c in chats:
+        for c in active:
             path = c.get("projectPath") or ""
             if path:
                 projects.setdefault(path, []).append(c)
             else:
                 plain.append(c)
         if not projects:
-            return [dict(c, rowType="chat", nested=False) for c in chats]
+            rows = [dict(c, rowType="chat", nested=False) for c in active]
+            return self._append_archived(rows, archived)
         rows = [{"rowType": "section", "title": "Projects", "id": "section-projects"}]
         ordered = sorted(projects.items(), key=lambda kv: max(x.get("updated", 0) for x in kv[1]), reverse=True)
         for path, items in ordered:
@@ -770,6 +774,22 @@ class Backend(QObject):
         rows.append({"rowType": "section", "title": "Chats", "id": "section-chats"})
         for c in plain:
             rows.append(dict(c, rowType="chat", nested=False))
+        return self._append_archived(rows, archived)
+
+    def _append_archived(self, rows, archived):
+        if not archived:
+            return rows
+        expanded = bool(getattr(self, "_archived_expanded", False))
+        rows.append({
+            "rowType": "archived-section",
+            "id": "section-archived",
+            "title": "Archived",
+            "expanded": expanded,
+            "chatCount": len(archived),
+        })
+        if expanded:
+            for c in archived:
+                rows.append(dict(c, rowType="chat", nested=False, archived=True))
         return rows
 
     @Slot(str)
@@ -994,7 +1014,8 @@ class Backend(QObject):
                               "when": format_when(c.get("updated", 0)),
                               "projectPath": proj.get("path", ""),
                               "projectName": proj.get("name", ""),
-                              "hasFiles": _chat_has_files(c)})
+                              "hasFiles": _chat_has_files(c),
+                              "archived": bool(c.get("archived", False))})
             except Exception:
                 continue
         chats.sort(key=lambda c: c["updated"], reverse=True)
@@ -1456,6 +1477,37 @@ class Backend(QObject):
             if os.path.isdir(proj["path"]):
                 self._start_project_index(proj["path"], uid, rebuild=False)
         self._sync_project_watcher()
+
+
+    @Slot()
+    def toggleArchivedSection(self):
+        self._archived_expanded = not bool(getattr(self, "_archived_expanded", False))
+        self._sidebar = self._build_sidebar(self._chats)
+        self.chatsChanged.emit()
+
+    def _write_chat_flag(self, cid, key, value):
+        path = CHATS / f"{cid}.json"
+        try:
+            data = json.loads(path.read_text())
+        except Exception as e:
+            self.errorOccurred.emit(f"Could not update the chat: {e}")
+            return False
+        data[key] = bool(value)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        tmp.replace(path)
+        if self._chat and self._chat.get("id") == cid:
+            self._chat[key] = bool(value)
+        self._load_index()
+        return True
+
+    @Slot(str)
+    def archiveChat(self, cid):
+        self._write_chat_flag(cid, "archived", True)
+
+    @Slot(str)
+    def unarchiveChat(self, cid):
+        self._write_chat_flag(cid, "archived", False)
 
     @Slot(str)
     def deleteChat(self, cid):
@@ -2407,10 +2459,38 @@ def run_qml_test(grab_dir=None):
                                                             if not _ok_dark(eok, eluma, "thinking-expanded"):
                                                                 app.quit()
                                                                 return
-                                                            result["ok"] = True
-                                                            result["err"] = ""
-                                                            print(f"[test] thinking headers={len(headers)}", flush=True)
-                                                            app.quit()
+                                                            backend._chat = {"id": "s1", "title": "Spotify mastering notes", "messages": []}
+                                                            backend.currentChatIdChanged.emit()
+                                                            backend._archived_expanded = True
+                                                            backend._chats = [
+                                                                {"id": "s1", "title": "Spotify mastering notes", "when": "30 Nov 17:03", "updated": 3},
+                                                                {"id": "s2", "title": "Podcast episode 12", "when": "29 Nov 12:00", "updated": 2},
+                                                                {"id": "s3", "title": "Audio mix plan", "when": "28 Nov 09:15", "updated": 1, "archived": True},
+                                                            ]
+                                                            backend._sidebar = backend._build_sidebar(backend._chats)
+                                                            backend.chatsChanged.emit()
+                                                            sb = win.findChild(QObject, "sidebar")
+                                                            if sb is not None:
+                                                                sb.setProperty("previewMenuChatId", "s1")
+
+                                                            def grab_red_selected():
+                                                                rimg = win.grabWindow()
+                                                                rok, rluma, rdest = _save(rimg, "qml-dark-selected-red.png")
+                                                                if not _ok_dark(rok, rluma, "selected-red"):
+                                                                    app.quit()
+                                                                    return
+                                                                def grab_actions_menu():
+                                                                    mimg = win.grabWindow()
+                                                                    mok, mluma, mdest = _save(mimg, "qml-dark-chat-actions-menu.png")
+                                                                    if not _ok_dark(mok, mluma, "chat-actions-menu"):
+                                                                        app.quit()
+                                                                        return
+                                                                    result["ok"] = True
+                                                                    result["err"] = ""
+                                                                    print(f"[test] thinking headers={len(headers)} sidebar={sb is not None}", flush=True)
+                                                                    app.quit()
+                                                                QTimer.singleShot(700, grab_actions_menu)
+                                                            QTimer.singleShot(400, grab_red_selected)
                                                         QTimer.singleShot(500, grab_thinking_expanded)
                                                     QTimer.singleShot(500, grab_thinking_collapsed)
                                                 QTimer.singleShot(500, grab_finished)

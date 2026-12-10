@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 // Compact icon-only button: white glyph with cyan/pink hover glow.
 // previewState: 0 = follow the pointer, 1 = force hover (tests), -1 = force idle (tests).
@@ -34,7 +35,7 @@ QQC2.ToolButton {
              : btn.lit ? Qt.rgba(1, 1, 1, 0.10)
              : Qt.rgba(1, 1, 1, 0.05)
         border.width: 1
-        border.color: btn.lit ? Qt.rgba(0.24, 0.90, 0.94, 0.55)
+        border.color: btn.lit ? Theme.accent
                               : Qt.rgba(1, 1, 1, 0.10)
         Behavior on color { ColorAnimation { duration: btn.motionMs } }
         Behavior on border.color { ColorAnimation { duration: btn.motionMs } }

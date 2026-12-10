@@ -1,5 +1,6 @@
 import QtQuick
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 // Animated waveform: a "scanning" placeholder while analysing, then the real
 // peaks revealed left to right.
@@ -10,7 +11,7 @@ Canvas {
     property real progress: 0
     property real reveal: 0
     property real phase: 0
-    property color barColor: Kirigami.Theme.highlightColor
+    property color barColor: Theme.accent
     property color dimColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.18)
     implicitHeight: Kirigami.Units.gridUnit * 4
 

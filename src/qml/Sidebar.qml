@@ -2,11 +2,14 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Rectangle {
     id: sidebar
+    objectName: "sidebar"
     signal chatRequested(string cid)
     signal newChatRequested()
+    property string previewMenuChatId: ""
 
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
@@ -57,15 +60,23 @@ Rectangle {
                     readonly property string rowType: modelData.rowType || "chat"
                     readonly property bool isSection: rowType === "section"
                     readonly property bool isProject: rowType === "project"
+                    readonly property bool isArchivedSection: rowType === "archived-section"
+                    readonly property bool isArchivedChat: rowType === "chat" && !!(modelData.archived)
                     width: ListView.view.width
                     highlighted: rowType === "chat" && modelData.id === backend.currentChatId
                     hoverEnabled: rowType !== "section"
+                    background: Rectangle {
+                        radius: 8
+                        color: del.highlighted ? Theme.accent
+                             : (del.hovered && !del.isSection ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+                    }
                     opacity: 0
                     Component.onCompleted: appear.start()
                     NumberAnimation on opacity { id: appear; running: false; to: 1; duration: Kirigami.Units.longDuration }
 
                     contentItem: Item {
                         implicitHeight: del.isSection ? sectionLabel.implicitHeight + 6
+                                      : del.isArchivedSection ? archivedHeader.implicitHeight + 8
                                       : del.isProject ? projectRow.implicitHeight
                                       : chatRow.implicitHeight
 
@@ -77,6 +88,26 @@ Rectangle {
                             text: del.modelData.title || ""
                             font: Kirigami.Theme.smallFont
                             opacity: 0.45
+                        }
+
+                        RowLayout {
+                            id: archivedHeader
+                            visible: del.isArchivedSection
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Kirigami.Units.smallSpacing
+                            QQC2.Label {
+                                text: del.modelData.title || qsTr("Archived")
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.55
+                                Layout.fillWidth: true
+                            }
+                            QQC2.Label {
+                                text: del.modelData.expanded ? "▾" : "▸"
+                                opacity: 0.45
+                                font: Kirigami.Theme.smallFont
+                            }
                         }
 
                         RowLayout {
@@ -122,7 +153,7 @@ Rectangle {
 
                         RowLayout {
                             id: chatRow
-                            visible: !del.isSection && !del.isProject
+                            visible: del.rowType === "chat"
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.leftMargin: del.modelData.nested ? 28 : 0
@@ -143,21 +174,57 @@ Rectangle {
                                 }
                             }
                             QQC2.ToolButton {
-                                icon.name: "edit-delete"
-                                display: QQC2.AbstractButton.IconOnly
-                                text: qsTr("Delete chat")
+                                id: moreBtn
+                                objectName: "chatMoreButton"
+                                display: QQC2.AbstractButton.TextOnly
+                                text: "⋯"
                                 visible: del.rowType === "chat"
-                                opacity: del.hovered || del.highlighted ? 1 : 0
+                                opacity: del.hovered || del.highlighted || rowMenu.opened ? 1 : 0
                                 Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+                                font.pixelSize: 20
+                                implicitWidth: 28
+                                implicitHeight: 28
                                 QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: text
-                                onClicked: backend.deleteChat(del.modelData.id)
+                                QQC2.ToolTip.text: qsTr("Chat actions")
+                                onClicked: rowMenu.open()
+                                Timer {
+                                    interval: 200
+                                    running: sidebar.previewMenuChatId.length > 0 && sidebar.previewMenuChatId === (del.modelData.id || "")
+                                    repeat: false
+                                    onTriggered: rowMenu.open()
+                                }
+                                QQC2.Menu {
+                                    id: rowMenu
+                                    objectName: "chatActionsMenu"
+                                    QQC2.MenuItem {
+                                        text: del.isArchivedChat ? qsTr("Unarchive") : qsTr("Archive")
+                                        onTriggered: {
+                                            if (del.isArchivedChat)
+                                                backend.unarchiveChat(del.modelData.id)
+                                            else
+                                                backend.archiveChat(del.modelData.id)
+                                        }
+                                    }
+                                    QQC2.MenuItem {
+                                        id: deleteItem
+                                        text: qsTr("Delete")
+                                        contentItem: QQC2.Label {
+                                            text: deleteItem.text
+                                            color: "#ff6b73"
+                                            leftPadding: deleteItem.leftPadding
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        onTriggered: backend.deleteChat(del.modelData.id)
+                                    }
+                                }
                             }
                         }
                     }
                     onClicked: {
                         if (del.isProject)
                             backend.toggleProject(del.modelData.projectPath)
+                        else if (del.isArchivedSection)
+                            backend.toggleArchivedSection()
                         else if (del.rowType === "chat")
                             sidebar.chatRequested(del.modelData.id)
                     }

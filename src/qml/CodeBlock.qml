@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Rectangle {
     id: cb
@@ -51,7 +52,7 @@ Rectangle {
             font: Kirigami.Theme.fixedWidthFont
             color: Kirigami.Theme.textColor
             selectedTextColor: Kirigami.Theme.highlightedTextColor
-            selectionColor: Kirigami.Theme.highlightColor
+            selectionColor: Theme.accent
             padding: Kirigami.Units.largeSpacing
         }
     }

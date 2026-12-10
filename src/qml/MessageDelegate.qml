@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Item {
     id: msg
@@ -95,7 +96,7 @@ Item {
             width: parent.width
             height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5
-            color: Kirigami.Theme.highlightColor
+            color: Theme.accent
             TextEdit {
                 id: userText
                 anchors.fill: parent
@@ -105,7 +106,7 @@ Item {
                 selectByMouse: true
                 wrapMode: TextEdit.Wrap
                 color: Kirigami.Theme.highlightedTextColor
-                selectionColor: Qt.darker(Kirigami.Theme.highlightColor, 1.4)
+                selectionColor: Qt.darker(Theme.accent, 1.4)
                 font: Kirigami.Theme.defaultFont
             }
         }
@@ -290,7 +291,7 @@ Item {
                         wrapMode: TextEdit.Wrap
                         color: Kirigami.Theme.textColor
                         selectedTextColor: Kirigami.Theme.highlightedTextColor
-                        selectionColor: Kirigami.Theme.highlightColor
+                        selectionColor: Theme.accent
                         font: Kirigami.Theme.defaultFont
                         onLinkActivated: (link) => Qt.openUrlExternally(link)
                         HoverHandler { cursorShape: md.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
