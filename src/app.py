@@ -65,6 +65,10 @@ PROJECT_BOT_ICON = next((p for p in (
     HERE / "icons" / "project-bot.svg",
     HERE.parent / "data" / "icons" / "project-bot.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "project-bot.svg")
+RETRY_ICON = next((p for p in (
+    HERE / "icons" / "retry-anime.svg",
+    HERE.parent / "data" / "icons" / "retry-anime.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "retry-anime.svg")
 PROJECT_TINTS = ("#3ce7f0", "#ff6eb6", "#b388ff", "#7dffb3", "#ffd166", "#7ab8ff")
 MAX_PROJECT_STEPS = 6
 VERSION = "0.2.0"
@@ -296,6 +300,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("attachFileIconPath", QUrl.fromLocalFile(str(ATTACH_FILE_ICON)))
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
+    ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
 
 
 def _image_luma(img):
@@ -597,6 +602,7 @@ class Backend(QObject):
     currentModelChanged = Signal()
     statusChanged = Signal()
     busyChanged = Signal()
+    previewUserMenuChanged = Signal()
     waitingChanged = Signal()
     thinkEnabledChanged = Signal()
     chatsChanged = Signal()
@@ -624,6 +630,8 @@ class Backend(QObject):
         self._think = True
         self._chats, self._chat = [], None
         self._reply, self._aborted = None, False
+        self._restart_silent = False
+        self._preview_user_menu = False
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._body, self._t0 = None, 0.0
         self._tool_calls = []
@@ -959,6 +967,18 @@ class Backend(QObject):
         self.projectIndexChanged.emit()
         self._start_project_index(path, uid, rebuild=True)
 
+
+    def _get_preview_user_menu(self):
+        return self._preview_user_menu
+
+    def _set_preview_user_menu(self, v):
+        v = bool(v)
+        if v != self._preview_user_menu:
+            self._preview_user_menu = v
+            self.previewUserMenuChanged.emit()
+
+    previewUserMenu = Property(bool, _get_preview_user_menu, _set_preview_user_menu, notify=previewUserMenuChanged)
+
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
@@ -1201,6 +1221,7 @@ class Backend(QObject):
         return hist, has_audio
 
     def _start(self, body):
+        self._restart_silent = False
         self._body = body
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._aborted, self._t0 = False, time.time()
@@ -1342,6 +1363,8 @@ class Backend(QObject):
             err = self._err or r.errorString()
         self._reply = None
         r.deleteLater()
+        if getattr(self, "_restart_silent", False):
+            return
         # model without thinking support: retry without the think parameter
         if err and "think" in err.lower() and "think" in (self._body or {}):
             body = dict(self._body)
@@ -1417,8 +1440,194 @@ class Backend(QObject):
             self.errorOccurred.emit(err)
         self.replyFinished.emit(ans, err)
 
+
+    def _drop_active_reply(self):
+        """Remove the in-flight or trailing assistant reply of the current turn."""
+        # drop assistant messages after the latest user-side message
+        last_user = -1
+        for i, m in enumerate(self.msgs.items):
+            role = m.get("msgRole")
+            kind = m.get("kind") or "text"
+            if role == "user" or kind in ("file", "audio", "folder", "image"):
+                last_user = i
+        if last_user < 0:
+            return
+        keep = self.msgs.items[: last_user + 1]
+        # keep later user messages? For a merge during the current generation,
+        # attachments appended after the streaming assistant belong to this turn.
+        tail_attach = []
+        for m in self.msgs.items[last_user + 1:]:
+            kind = m.get("kind") or "text"
+            if m.get("msgRole") == "assistant" and kind == "text":
+                continue
+            if kind in ("file", "audio", "folder", "image"):
+                tail_attach.append(m)
+                continue
+            # later user text is not expected while generating one turn
+        self.msgs.reset(keep + tail_attach)
+
+    def _abort_stream_silent(self):
+        """Abort the current stream without marking the assistant message as stopped."""
+        if self._reply is None:
+            return
+        self._restart_silent = True
+        self._aborted = True
+        self._reply.abort()
+
+    def _launch_from_history(self):
+        history, has_audio = self._history()
+        query = ""
+        for m in reversed(self.msgs.items):
+            if m.get("msgRole") == "user" and (m.get("kind") or "text") == "text" and m.get("msgText"):
+                query = m["msgText"]
+                break
+        use_tools = has_audio or bool(TOOL_HINT.search(query))
+        system = SYSTEM_AUDIO if has_audio else ""
+        if use_tools:
+            system = (system + "\n\n" + SYSTEM_TOOLS).strip()
+        proj = self._project_for_chat()
+        project_tools = False
+        if proj.get("path") and os.path.isdir(proj["path"]):
+            system = (system + "\n\n" + self._project_system(proj, query, auto=False)).strip()
+            project_tools = True
+        if system:
+            history.insert(0, {"role": "system", "content": system})
+        self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                          "streaming": True, "isNew": True, "modelName": self._current_model,
+                          "uid": uuid.uuid4().hex[:10], "toolLog": []})
+        self._persist()
+        body = {"model": self._current_model, "messages": history, "stream": True,
+                "think": self._think}
+        tools = []
+        if use_tools:
+            tools.extend(aplan.ollama_tools())
+        if project_tools:
+            tools.extend(pidx.PROJECT_TOOLS)
+        if tools:
+            body["tools"] = tools
+        self._agent_steps = 0
+        self._answer_prefix = ""
+        self._project_tools_on = project_tools
+        self._turn_messages = list(history)
+        self._start(body)
+
+    def _append_to_latest_user(self, text):
+        text = (text or "").strip()
+        if not text:
+            return
+        sep = "\n\n────────\n\n"
+        for i in range(len(self.msgs.items) - 1, -1, -1):
+            m = self.msgs.items[i]
+            if m.get("msgRole") == "user" and (m.get("kind") or "text") == "text":
+                prev = m.get("msgText") or ""
+                m["msgText"] = (prev + sep + text) if prev else text
+                idx = self.msgs.index(i, 0)
+                self.msgs.dataChanged.emit(idx, idx)
+                return
+        # no user text yet: insert one before the trailing assistant if present
+        item = {"msgRole": "user", "msgText": text, "segments": [], "isNew": True, "kind": "text"}
+        items = list(self.msgs.items)
+        insert_at = len(items)
+        for i in range(len(items) - 1, -1, -1):
+            if items[i].get("msgRole") == "assistant" and (items[i].get("kind") or "text") == "text":
+                insert_at = i
+            else:
+                break
+        items.insert(insert_at, item)
+        self.msgs.reset(items)
+
+    @Slot(str)
+    def mergeDuringGeneration(self, text):
+        """While a reply is generating, fold new text into the latest user message and rerun."""
+        text = (text or "").strip()
+        if not self._busy:
+            if text:
+                self.send(text)
+            return
+        if not text:
+            return
+        self._abort_stream_silent()
+        self._drop_active_reply()
+        self._append_to_latest_user(text)
+        self._launch_from_history()
+
+    def _merge_trailing_attachments(self):
+        """Move attachment cards that landed after the streaming assistant into the current user turn."""
+        items = list(self.msgs.items)
+        asst = -1
+        for i in range(len(items) - 1, -1, -1):
+            if items[i].get("msgRole") == "assistant" and (items[i].get("kind") or "text") == "text" and items[i].get("streaming"):
+                asst = i
+                break
+        if asst < 0:
+            return False
+        moved = []
+        rest = []
+        for m in items[asst + 1:]:
+            kind = m.get("kind") or "text"
+            if kind in ("file", "audio", "folder", "image"):
+                moved.append(m)
+            else:
+                rest.append(m)
+        if not moved:
+            return False
+        new_items = items[:asst] + moved + [items[asst]] + rest
+        self.msgs.reset(new_items)
+        return True
+
+    def _restart_if_generating(self):
+        if not self._busy:
+            return
+        self._abort_stream_silent()
+        self._merge_trailing_attachments()
+        self._drop_active_reply()
+        self._launch_from_history()
+
+    @Slot(int)
+    def retryFromUser(self, row):
+        """Drop answers after this user message and regenerate from it."""
+        items = list(self.msgs.items)
+        if row < 0 or row >= len(items):
+            return
+        if self._busy:
+            self._abort_stream_silent()
+            items = list(self.msgs.items)
+        # keep through this user message and attachment cards immediately after it
+        end = row + 1
+        while end < len(items):
+            kind = items[end].get("kind") or "text"
+            if kind in ("file", "audio", "folder", "image"):
+                end += 1
+                continue
+            break
+        self.msgs.reset(items[:end])
+        self._launch_from_history()
+
+    @Slot(int)
+    def retryAssistant(self, row):
+        """Regenerate the assistant answer at row from the preceding user message."""
+        items = list(self.msgs.items)
+        if row < 0 or row >= len(items):
+            return
+        if self._busy:
+            self._abort_stream_silent()
+            items = list(self.msgs.items)
+        # find preceding user-side message
+        user_row = -1
+        for i in range(row - 1, -1, -1):
+            m = items[i]
+            kind = m.get("kind") or "text"
+            if m.get("msgRole") == "user" or kind in ("file", "audio", "folder", "image"):
+                user_row = i
+        if user_row < 0:
+            return
+        # include attachment cards between user and assistant already before row
+        self.msgs.reset(items[:row])
+        self._launch_from_history()
+
     @Slot()
     def stop(self):
+
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
@@ -1668,6 +1877,7 @@ class Backend(QObject):
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
         self._run_analysis(uid, path, self._transcribe)
+        self._restart_if_generating()
         return True
 
     def _url_to_path(self, url):
@@ -1718,6 +1928,7 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "user", "kind": "file", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
+        self._restart_if_generating()
         return True
 
     @Slot(str, result=bool)
@@ -1747,6 +1958,7 @@ class Backend(QObject):
         self._persist()
         self._start_project_index(str(root), uid, rebuild=False)
         self._sync_project_watcher()
+        self._restart_if_generating()
         return True
 
     def _project_for_chat(self):
@@ -2485,10 +2697,103 @@ def run_qml_test(grab_dir=None):
                                                                     if not _ok_dark(mok, mluma, "chat-actions-menu"):
                                                                         app.quit()
                                                                         return
-                                                                    result["ok"] = True
-                                                                    result["err"] = ""
-                                                                    print(f"[test] thinking headers={len(headers)} sidebar={sb is not None}", flush=True)
-                                                                    app.quit()
+                                                                    if sb is not None:
+                                                                        sb.setProperty("previewMenuChatId", "")
+                                                                    backend._set_busy(True)
+                                                                    inp = win.findChild(QObject, "chatInput")
+                                                                    if inp is not None:
+                                                                        inp.setProperty("text", "")
+                                                                    backend.msgs.reset([
+                                                                        {"msgRole": "user", "msgText": "Explain the index",
+                                                                         "segments": [], "streaming": True, "isNew": False, "kind": "text"},
+                                                                        {"msgRole": "assistant", "msgText": "", "thinking": "Looking through the project index.",
+                                                                         "segments": [], "streaming": True, "isNew": False,
+                                                                         "modelName": "qwen3:8b", "uid": "busy1"},
+                                                                    ])
+
+                                                                    def grab_stop_button():
+                                                                        simg = win.grabWindow()
+                                                                        _save(simg, "qml-dark-thinking-stop.png")
+                                                                        if inp is not None:
+                                                                            inp.setProperty("text", "Also include the folder layout")
+
+                                                                        def grab_send_button():
+                                                                            simg2 = win.grabWindow()
+                                                                            _save(simg2, "qml-dark-thinking-send.png")
+                                                                            backend._set_busy(False)
+                                                                            backend.msgs.reset([
+                                                                                {"msgRole": "user",
+                                                                                 "msgText": "Explain the index\n\n────────\n\nAlso include the folder layout",
+                                                                                 "segments": [], "streaming": False, "isNew": False, "kind": "text"},
+                                                                                {"msgRole": "assistant",
+                                                                                 "msgText": "The index lives locally and covers the folder layout.",
+                                                                                 "thinking": "",
+                                                                                 "segments": split_segments("The index lives locally and covers the folder layout."),
+                                                                                 "streaming": False, "isNew": False,
+                                                                                 "modelName": "qwen3:8b", "uid": "merged1"},
+                                                                            ])
+
+                                                                            def grab_merged():
+                                                                                mrg = win.grabWindow()
+                                                                                _save(mrg, "qml-dark-merged-bubble.png")
+                                                                                backend.msgs.reset([
+                                                                                    {"msgRole": "user", "msgText": "Explain the index",
+                                                                                     "segments": [], "streaming": False, "isNew": False, "kind": "text"},
+                                                                                    {"msgRole": "assistant",
+                                                                                     "msgText": "Partial answer before stop.",
+                                                                                     "thinking": "Started explaining the index.",
+                                                                                     "segments": split_segments("Partial answer before stop."),
+                                                                                     "streaming": False, "isNew": False,
+                                                                                     "modelName": "qwen3:8b",
+                                                                                     "stats": "12 tokens · stopped", "uid": "stopped1"},
+                                                                                ])
+
+                                                                                def grab_stopped():
+                                                                                    st = win.grabWindow()
+                                                                                    _save(st, "qml-dark-stopped-retry.png")
+                                                                                    from PySide6.QtCore import QMetaObject
+                                                                                    from PySide6.QtCore import QMetaObject, Qt
+                                                                                    menus, side_menus = [], []
+                                                                                    seen = set()
+                                                                                    def walk_all(obj):
+                                                                                        if obj is None or id(obj) in seen:
+                                                                                            return
+                                                                                        seen.add(id(obj))
+                                                                                        name = obj.objectName()
+                                                                                        if name == "userMessageMenu":
+                                                                                            menus.append(obj)
+                                                                                        if name == "chatActionsMenu":
+                                                                                            side_menus.append(obj)
+                                                                                        if hasattr(obj, "childItems"):
+                                                                                            for ch in obj.childItems():
+                                                                                                walk_all(ch)
+                                                                                        for ch in obj.children():
+                                                                                            walk_all(ch)
+                                                                                    walk_all(win)
+                                                                                    for mnu in side_menus:
+                                                                                        QMetaObject.invokeMethod(mnu, "close")
+                                                                                    opened = []
+                                                                                    for mnu in menus:
+                                                                                        opened.append(bool(mnu.setProperty("visible", True)))
+                                                                                        opened.append(bool(QMetaObject.invokeMethod(mnu, "open")))
+                                                                                    print(f"[test] user menus={len(menus)} opened={opened} side={len(side_menus)} visited={len(seen)}", flush=True)
+
+                                                                                    backend.previewUserMenu = True
+                                                                                    if sb is not None:
+                                                                                        sb.setProperty("previewMenuChatId", "")
+
+                                                                                    def grab_user_menu():
+                                                                                        um = win.grabWindow()
+                                                                                        _save(um, "qml-dark-user-retry-menu.png")
+                                                                                        result["ok"] = True
+                                                                                        result["err"] = ""
+                                                                                        print(f"[test] thinking headers={len(headers)} sidebar={sb is not None}", flush=True)
+                                                                                        app.quit()
+                                                                                    QTimer.singleShot(600, grab_user_menu)
+                                                                                QTimer.singleShot(500, grab_stopped)
+                                                                            QTimer.singleShot(500, grab_merged)
+                                                                        QTimer.singleShot(500, grab_send_button)
+                                                                    QTimer.singleShot(500, grab_stop_button)
                                                                 QTimer.singleShot(700, grab_actions_menu)
                                                             QTimer.singleShot(400, grab_red_selected)
                                                         QTimer.singleShot(500, grab_thinking_expanded)

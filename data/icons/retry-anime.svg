@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- 2D anime retry: cute circular arrow, white core, crimson accent, soft glow. -->
+  <defs>
+    <linearGradient id="arrow" x1="14" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#ffd5d8"/>
+      <stop offset="1" stop-color="#C62E3A"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.1" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#glow)">
+    <path d="M46.5 20.5c-3.6-5.2-9.4-8.2-15.6-8.2-10.6 0-19.2 8.6-19.2 19.2 0 10.6 8.6 19.2 19.2 19.2 7.4 0 13.9-4.2 17.1-10.4"
+          stroke="url(#arrow)" stroke-width="6.2" stroke-linecap="round" fill="none"/>
+    <path d="M47.2 12.4v11.2H36" stroke="#C62E3A" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path d="M47.2 12.4v11.2H36" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.75"/>
+  </g>
+  <!-- sparkle -->
+  <path d="M18.2 16.2l1.1 2.6 2.6 1.1-2.6 1.1-1.1 2.6-1.1-2.6-2.6-1.1 2.6-1.1z" fill="#ffffff"/>
+  <circle cx="50.5" cy="46.5" r="2.1" fill="#ff8a92"/>
+  <circle cx="49.8" cy="45.8" r="0.7" fill="#ffffff" opacity="0.9"/>
+</svg>

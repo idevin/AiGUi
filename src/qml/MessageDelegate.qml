@@ -22,6 +22,7 @@ Item {
     required property string uid
     required property var toolLog
 
+    property bool previewUserMenu: false
     readonly property bool isUser: msgRole === "user"
     readonly property bool isAudio: kind === "audio"
     readonly property bool isImage: kind === "image"
@@ -104,10 +105,81 @@ Item {
                 text: msg.isUser ? msg.msgText : ""
                 readOnly: true
                 selectByMouse: true
+                persistentSelection: true
                 wrapMode: TextEdit.Wrap
                 color: Kirigami.Theme.highlightedTextColor
                 selectionColor: Qt.darker(Theme.accent, 1.4)
                 font: Kirigami.Theme.defaultFont
+            }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: (eventPoint) => {
+                    userMsgMenu.popup(userBubble, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
+            QQC2.Menu {
+                id: userMsgMenu
+                objectName: "userMessageMenu"
+                Timer {
+                    interval: 250
+                    running: backend.previewUserMenu && userBubble.visible
+                    repeat: false
+                    onTriggered: userMsgMenu.popup(userBubble, userBubble.width * 0.55, userBubble.height * 0.7)
+                }
+                background: Rectangle {
+                    implicitWidth: 168
+                    color: "#1e1e1e"
+                    border.color: Qt.rgba(0.776, 0.180, 0.227, 0.55)
+                    border.width: 1
+                    radius: 8
+                }
+                QQC2.MenuItem {
+                    id: retryItem
+                    objectName: "userRetryItem"
+                    text: qsTr("Retry")
+                    icon.source: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
+                    icon.width: 18
+                    icon.height: 18
+                    icon.color: "transparent"
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Image {
+                            source: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                            sourceSize.width: 36
+                            sourceSize.height: 36
+                            fillMode: Image.PreserveAspectFit
+                        }
+                        QQC2.Label {
+                            text: retryItem.text
+                            color: "#f2f2f2"
+                            Layout.fillWidth: true
+                        }
+                    }
+                    onTriggered: backend.retryFromUser(msg.index)
+                }
+                QQC2.MenuItem {
+                    id: copyItem
+                    objectName: "userCopyItem"
+                    text: qsTr("Copy")
+                    contentItem: QQC2.Label {
+                        text: copyItem.text
+                        color: "#f2f2f2"
+                        leftPadding: copyItem.indicator ? 0 : 26
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onTriggered: {
+                        if (userText.selectedText.length > 0)
+                            userText.copy()
+                        else {
+                            userText.selectAll()
+                            userText.copy()
+                            userText.deselect()
+                        }
+                    }
+                }
             }
         }
 
@@ -134,6 +206,32 @@ Item {
                     visible: assistantHeader.showStats
                     opacity: 0.5
                     font: Kirigami.Theme.smallFont
+                }
+                QQC2.ToolButton {
+                    id: stoppedRetry
+                    objectName: "stoppedRetryButton"
+                    visible: assistantHeader.showStats && msg.stats.indexOf("stopped") !== -1
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                    padding: 2
+                    display: QQC2.AbstractButton.IconOnly
+                    text: qsTr("Retry")
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: qsTr("Retry")
+                    QQC2.ToolTip.delay: 400
+                    background: Rectangle {
+                        radius: 6
+                        color: stoppedRetry.hovered ? Theme.accentSoft : "transparent"
+                    }
+                    contentItem: Image {
+                        source: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
+                        sourceSize.width: Kirigami.Units.iconSizes.smallMedium * 2
+                        sourceSize.height: Kirigami.Units.iconSizes.smallMedium * 2
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                    }
+                    onClicked: backend.retryAssistant(msg.index)
                 }
             }
 

@@ -193,6 +193,13 @@ Rectangle {
                                     repeat: false
                                     onTriggered: rowMenu.open()
                                 }
+                                Connections {
+                                    target: sidebar
+                                    function onPreviewMenuChatIdChanged() {
+                                        if (sidebar.previewMenuChatId.length === 0)
+                                            rowMenu.close()
+                                    }
+                                }
                                 QQC2.Menu {
                                     id: rowMenu
                                     objectName: "chatActionsMenu"

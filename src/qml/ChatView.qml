@@ -20,10 +20,13 @@ Item {
     }
     function sendInput() {
         const t = input.text.trim()
-        if (t.length === 0 || backend.busy)
+        if (t.length === 0)
             return
         view.stick = true
-        backend.send(t)
+        if (backend.busy)
+            backend.mergeDuringGeneration(t)
+        else
+            backend.send(t)
         input.text = ""
     }
     function attachUrls(urls) {
@@ -336,16 +339,17 @@ Item {
                         anchors.right: parent.right
                         anchors.rightMargin: 4
                         anchors.verticalCenter: parent.verticalCenter
-                        text: backend.busy ? qsTr("Stop") : qsTr("Send")
-                        iconSource: backend.busy
-                            ? ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
-                            : ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
-                        hoverRotation: backend.busy ? 0 : 28
+                        readonly property bool showSend: !backend.busy || input.text.trim().length > 0
+                        text: showSend ? qsTr("Send") : qsTr("Stop")
+                        iconSource: showSend
+                            ? ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
+                            : ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
+                        hoverRotation: showSend ? 28 : 0
                         glyphScale: 0.70
                         enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
                         opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
                         Behavior on opacity { NumberAnimation { duration: 160 } }
-                        onClicked: backend.busy ? backend.stop() : view.sendInput()
+                        onClicked: (backend.busy && input.text.trim().length === 0) ? backend.stop() : view.sendInput()
                     }
                 }
             }
