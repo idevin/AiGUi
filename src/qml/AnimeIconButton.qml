@@ -11,6 +11,10 @@ QQC2.ToolButton {
     property int hoverRotation: 0
     property int previewState: 0
     property real glyphScale: 0.72
+    // 0 = default size; otherwise the button diameter in px.
+    property int buttonSize: 0
+    // Crimson filled look (used by the Send button once there is text).
+    property bool accent: false
 
     readonly property bool reduceMotion: !!(Qt.styleHints && Qt.styleHints.prefersReducedMotion)
     readonly property bool lit: previewState === 1 || (previewState === 0 && hovered)
@@ -23,7 +27,7 @@ QQC2.ToolButton {
     QQC2.ToolTip.visible: previewState === 0 && hovered
     QQC2.ToolTip.delay: 400
     QQC2.ToolTip.text: text
-    implicitWidth: Kirigami.Units.iconSizes.smallMedium + Kirigami.Units.smallSpacing * 2
+    implicitWidth: buttonSize > 0 ? buttonSize : Kirigami.Units.iconSizes.smallMedium + Kirigami.Units.smallSpacing * 2
     implicitHeight: implicitWidth
     padding: 0
     hoverEnabled: true
@@ -31,11 +35,14 @@ QQC2.ToolButton {
 
     background: Rectangle {
         radius: width / 2
-        color: btn.down ? Qt.rgba(1, 1, 1, 0.16)
+        color: btn.accent ? (btn.down ? Theme.accentHover : btn.lit ? Qt.lighter(Theme.accent, 1.12) : Theme.accent)
+             : btn.buttonSize > 0 ? (btn.down ? Qt.rgba(1, 1, 1, 0.18) : btn.lit ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.09))
+             : btn.down ? Qt.rgba(1, 1, 1, 0.16)
              : btn.lit ? Qt.rgba(1, 1, 1, 0.10)
              : Qt.rgba(1, 1, 1, 0.05)
         border.width: 1
-        border.color: btn.lit ? Theme.accent
+        border.color: btn.accent ? Qt.rgba(1, 1, 1, 0.14)
+                    : btn.lit ? Theme.accent
                               : Qt.rgba(1, 1, 1, 0.10)
         Behavior on color { ColorAnimation { duration: btn.motionMs } }
         Behavior on border.color { ColorAnimation { duration: btn.motionMs } }
@@ -46,7 +53,7 @@ QQC2.ToolButton {
             height: width
             radius: width / 2
             z: -1
-            opacity: btn.reduceMotion ? 0 : (btn.down ? 0.28 : (btn.lit ? 0.5 : 0.0))
+            opacity: (btn.reduceMotion || btn.accent) ? 0 : (btn.down ? 0.28 : (btn.lit ? 0.5 : 0.0))
             gradient: Gradient {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0.0; color: "#663ce7f0" }

@@ -274,8 +274,8 @@ Item {
                         id: inputTools
                         Layout.fillWidth: true
                         Layout.leftMargin: 4
-                        Layout.rightMargin: 4
-                        Layout.bottomMargin: 4
+                        Layout.rightMargin: 8
+                        Layout.bottomMargin: 8
                         spacing: 2
                         QQC2.ToolButton {
                             id: attachBtn
@@ -407,6 +407,8 @@ Item {
                                 : ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
                             hoverRotation: showSend ? 28 : 0
                             glyphScale: 0.70
+                            buttonSize: 42
+                            accent: showSend && input.text.trim().length > 0
                             enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
                             opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
                             Behavior on opacity { NumberAnimation { duration: 160 } }
