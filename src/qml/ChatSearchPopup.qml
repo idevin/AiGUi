@@ -80,6 +80,18 @@ QQC2.Popup {
                 height: visible ? implicitHeight : 0
                 highlighted: modelData.id === backend.currentChatId
                 leftPadding: Theme.inputPaddingH
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: 12
+                    color: del.highlighted ? Theme.hover : del.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                    Rectangle {
+                        visible: del.highlighted
+                        width: 3; height: 16; radius: 2
+                        x: 5
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Theme.accent
+                    }
+                }
                 rightPadding: Theme.inputPaddingH
                 topPadding: Theme.inputPaddingV
                 bottomPadding: Theme.inputPaddingV

@@ -89,14 +89,14 @@ QQC2.Popup {
             }
         }
 
-        QQC2.Switch {
+        AppSwitch {
             text: qsTr("Thinking")
             checked: backend.thinkEnabled
             onToggled: backend.thinkEnabled = checked
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: qsTr("qwen3 thinking mode (turn off for faster answers)")
         }
-        QQC2.Switch {
+        AppSwitch {
             text: qsTr("Speech")
             checked: backend.transcribeEnabled
             enabled: backend.whisperReady
@@ -106,7 +106,7 @@ QQC2.Popup {
                                                     : qsTr("Speech recognition needs whisper.cpp and a ggml model")
         }
 
-        QQC2.Switch {
+        AppSwitch {
             objectName: "appControlSwitch"
             text: qsTr("App control")
             checked: backend.appControlEnabled
@@ -202,7 +202,7 @@ QQC2.Popup {
                     }
                 }
             }
-            QQC2.Switch {
+            AppSwitch {
                 text: qsTr("Refine prompt")
                 checked: backend.imageRefine
                 onToggled: backend.imageRefine = checked
