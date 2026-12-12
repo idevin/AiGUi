@@ -18,10 +18,12 @@ Rectangle {
     Kirigami.Theme.hoverColor: Theme.accentHover
     implicitHeight: col.implicitHeight
     radius: Kirigami.Units.smallSpacing * 2
-    color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.06)
-    border.width: 1
+    color: "transparent"
+    border.width: 0
     border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.15)
-    clip: true
+    clip: false
+
+    Panel { kind: "code"; anchors.fill: parent; z: -1 }
 
     ColumnLayout {
         id: col
@@ -32,14 +34,14 @@ Rectangle {
             Layout.leftMargin: Kirigami.Units.largeSpacing
             QQC2.Label {
                 text: cb.lang.length > 0 ? cb.lang : qsTr("code")
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 opacity: 0.7
                 Layout.fillWidth: true
             }
             QQC2.ToolButton {
                 icon.name: cb.copied ? "checkmark" : "edit-copy"
                 text: cb.copied ? qsTr("Copied") : qsTr("Copy")
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 display: QQC2.AbstractButton.TextBesideIcon
                 onClicked: { backend.copyText(cb.code); cb.copied = true; t.restart() }
                 Timer { id: t; interval: 1500; onTriggered: cb.copied = false }
@@ -53,7 +55,7 @@ Rectangle {
             selectByMouse: true
             wrapMode: TextEdit.WrapAnywhere
             textFormat: TextEdit.PlainText
-            font: Kirigami.Theme.fixedWidthFont
+            font: Theme.fixedFont
             color: Kirigami.Theme.textColor
             selectedTextColor: Kirigami.Theme.highlightedTextColor
             selectionColor: Theme.accent

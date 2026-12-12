@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 // Chip for an attached folder: "<folder name> · N files", with an expandable file list.
 Rectangle {
@@ -67,7 +68,7 @@ Rectangle {
             QQC2.Label {
                 text: chip.expanded ? qsTr("Hide") : qsTr("Show")
                 opacity: (typeof hoverArea !== "undefined" && hoverArea && hoverArea.containsMouse) ? 1 : 0.6
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
             }
         }
 
@@ -77,7 +78,7 @@ Rectangle {
             text: (chip.info && chip.info.note) ? chip.info.note : ""
             wrapMode: Text.Wrap
             opacity: 0.75
-            font: Kirigami.Theme.smallFont
+            font: Theme.smallFont
         }
 
         ColumnLayout {
@@ -93,7 +94,7 @@ Rectangle {
                     text: modelData.rel + "  (" + modelData.kind + ")"
                     elide: Text.ElideMiddle
                     opacity: 0.8
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                 }
             }
         }

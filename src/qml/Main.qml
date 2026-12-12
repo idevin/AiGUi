@@ -18,9 +18,18 @@ Kirigami.ApplicationWindow {
     Kirigami.Theme.highlightColor: Theme.accent
     Kirigami.Theme.focusColor: Theme.accent
     Kirigami.Theme.hoverColor: Theme.accentHover
-    color: Kirigami.Theme.backgroundColor
+    color: Theme.bg
+    font.family: Theme.bodyFamily
+    font.pointSize: Theme.basePt
 
     property bool sidebarOpen: width > Kirigami.Units.gridUnit * 40
+    // The info column (model, context, GPU, speed) hides itself on narrow windows.
+    readonly property bool infoFits: width >= Theme.infoMinWindowWidth
+    readonly property bool infoVisible: backend.infoPanelOpen && infoFits
+    // Poll Ollama and the GPU only while the column is actually on screen.
+    readonly property bool infoLive: infoVisible && visible && visibility !== Window.Minimized
+    onInfoLiveChanged: backend.setInfoActive(infoLive)
+    Component.onCompleted: backend.setInfoActive(infoLive)
 
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
     pageStack.initialPage: Kirigami.Page {
@@ -29,11 +38,12 @@ Kirigami.ApplicationWindow {
         globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
         Kirigami.Theme.colorSet: Kirigami.Theme.Window
         Kirigami.Theme.inherit: true
-        background: Rectangle { color: Kirigami.Theme.backgroundColor }
+        background: Rectangle { color: Theme.bg }
 
         RowLayout {
             anchors.fill: parent
-            spacing: 0
+            anchors.margins: Theme.outerMargin
+            spacing: Theme.gap
 
             Sidebar {
                 id: sidebar
@@ -46,16 +56,24 @@ Kirigami.ApplicationWindow {
                 onChatRequested: (cid) => chat.switchTo(cid)
                 onNewChatRequested: chat.switchTo("")
             }
-            Kirigami.Separator {
-                Layout.fillHeight: true
-                visible: sidebar.visible
-            }
             ChatView {
                 id: chat
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 300
                 sidebarOpen: root.sidebarOpen
+                infoFits: root.infoFits
+                infoOpen: backend.infoPanelOpen
                 onToggleSidebar: root.sidebarOpen = !root.sidebarOpen
+                onToggleInfo: backend.infoPanelOpen = !backend.infoPanelOpen
+            }
+            InfoColumn {
+                objectName: "infoColumn"
+                Layout.fillHeight: true
+                visible: root.infoVisible
+                Layout.preferredWidth: visible ? Theme.infoColumnWidth : 0
+                Layout.minimumWidth: visible ? Theme.infoColumnWidth : 0
+                Layout.maximumWidth: visible ? Theme.infoColumnWidth : 0
             }
         }
     }

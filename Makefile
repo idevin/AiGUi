@@ -22,6 +22,8 @@ install:
 	for f in i18n/*.qm; do [ -e "$$f" ] && install -m 0644 "$$f" $(DESTDIR)$(APPDIR)/i18n/ || true; done
 	install -m 0644 src/qml/*.qml $(DESTDIR)$(APPDIR)/qml/
 	install -m 0644 src/qml/qmldir $(DESTDIR)$(APPDIR)/qml/
+	install -d $(DESTDIR)$(APPDIR)/qml/fonts
+	install -m 0644 src/qml/fonts/*.ttf src/qml/fonts/OFL-*.txt $(DESTDIR)$(APPDIR)/qml/fonts/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
 	install -d $(DESTDIR)$(APPDIR)/icons
 	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg data/icons/attach-file.svg data/icons/attach-folder.svg data/icons/project-bot.svg data/icons/retry-anime.svg data/icons/tool-wrench.svg data/icons/think-bulb.svg $(DESTDIR)$(APPDIR)/icons/

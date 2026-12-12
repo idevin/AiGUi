@@ -31,12 +31,7 @@ QQC2.Popup {
     }
     onClosed: if (previewOpen) previewOpen = false
 
-    background: Rectangle {
-        color: "#1e1e1e"
-        border.color: Qt.rgba(1, 1, 1, 0.14)
-        border.width: 1
-        radius: Kirigami.Units.largeSpacing
-    }
+    background: Panel { kind: "dialog" }
     QQC2.Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
 
     function matches(title, projectName) {
@@ -56,7 +51,7 @@ QQC2.Popup {
         QQC2.Label {
             text: qsTr("Search chats")
             font.weight: Font.DemiBold
-            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
+            font.pointSize: Theme.defaultFont.pointSize * 1.15
             Layout.bottomMargin: Theme.titleSpacing - Theme.sectionSpacing
         }
         AppTextField {
@@ -99,7 +94,7 @@ QQC2.Popup {
                     QQC2.Label {
                         text: del.modelData.when
                         opacity: 0.6
-                        font: Kirigami.Theme.smallFont
+                        font: Theme.smallFont
                     }
                 }
                 onClicked: {

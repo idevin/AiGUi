@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import AiGUi 1.0
 
@@ -97,7 +98,8 @@ Item {
             width: parent.width
             height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5
-            color: Theme.accent
+            color: "transparent"
+            Panel { kind: "user"; anchors.fill: parent; z: -1 }
             TextEdit {
                 id: userText
                 anchors.fill: parent
@@ -109,7 +111,7 @@ Item {
                 wrapMode: TextEdit.Wrap
                 color: Kirigami.Theme.highlightedTextColor
                 selectionColor: Qt.darker(Theme.accent, 1.4)
-                font: Kirigami.Theme.defaultFont
+                font: Theme.defaultFont
             }
             TapHandler {
                 acceptedButtons: Qt.RightButton
@@ -127,13 +129,7 @@ Item {
                     repeat: false
                     onTriggered: userMsgMenu.popup(userBubble, userBubble.width * 0.55, userBubble.height * 0.7)
                 }
-                background: Rectangle {
-                    implicitWidth: 168
-                    color: "#1e1e1e"
-                    border.color: Qt.rgba(0.776, 0.180, 0.227, 0.55)
-                    border.width: 1
-                    radius: 8
-                }
+                background: Panel { kind: "menu"; implicitWidth: 168 }
                 QQC2.MenuItem {
                     id: retryItem
                     objectName: "userRetryItem"
@@ -205,7 +201,7 @@ Item {
                     text: msg.stats
                     visible: assistantHeader.showStats
                     opacity: 0.5
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                 }
                 QQC2.ToolButton {
                     id: stoppedRetry
@@ -249,15 +245,17 @@ Item {
                 QQC2.AbstractButton {
                     id: thinkHeader
                     objectName: "thinkingHeader"
-                    Layout.fillWidth: true
+                    Layout.fillWidth: false
+                    Layout.preferredWidth: 168
+                    Layout.preferredHeight: 32
                     padding: 0
-                    leftPadding: 0
+                    leftPadding: 10
+                    rightPadding: 10
                     hoverEnabled: true
                     Accessible.name: thinkBox.live ? qsTr("Thinking") : qsTr("Thoughts")
                     onClicked: thinkBox.userExpanded = !thinkBox.userExpanded
-                    background: Rectangle {
-                        radius: 6
-                        color: thinkHeader.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                    background: Item {
+                        Panel { kind: "chip"; anchors.fill: parent }
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     contentItem: RowLayout {
@@ -281,7 +279,7 @@ Item {
                         QQC2.Label {
                             text: thinkBox.live ? qsTr("Thinking…") : qsTr("Thoughts")
                             opacity: thinkHeader.hovered ? 1 : 0.7
-                            font.italic: true
+                            font.italic: false
                             Layout.fillWidth: true
                         }
                     }
@@ -305,10 +303,10 @@ Item {
                         wrapMode: TextEdit.Wrap
                         color: Kirigami.Theme.disabledTextColor
                         // Plain UI sans, regular weight, 1.5x smaller than the old small font.
-                        font.family: Kirigami.Theme.defaultFont.family
+                        font.family: Theme.defaultFont.family
                         font.italic: false
                         font.weight: Font.Normal
-                        font.pointSize: Math.max(6, Math.round(Kirigami.Theme.smallFont.pointSize / 1.5 * 2) / 2)
+                        font.pointSize: Math.max(6, Math.round(Theme.smallFont.pointSize / 1.5 * 2) / 2)
                     }
                 }
             }
@@ -347,8 +345,8 @@ Item {
                                 toolLogBox.openRows = o
                             }
                             background: Rectangle {
-                                radius: 7
-                                color: toolHeader.hovered ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04)
+                                radius: 11
+                                color: toolHeader.hovered ? Theme.hover : Theme.chip
                                 border.width: 1
                                 border.color: toolLine.expanded ? Qt.rgba(0.776, 0.180, 0.227, 0.45) : Qt.rgba(1, 1, 1, 0.06)
                             }
@@ -369,7 +367,7 @@ Item {
                                     id: toolName
                                     text: toolLine.modelData.name || "tool"
                                     color: "#f07178"
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                                 QQC2.Label {
                                     Layout.fillWidth: true
@@ -377,7 +375,7 @@ Item {
                                     visible: text.length > 0
                                     elide: Text.ElideRight
                                     opacity: 0.6
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                                 Item { Layout.fillWidth: true; visible: !(toolLine.modelData.summary || "").length }
                                 QQC2.Label {
@@ -390,12 +388,12 @@ Item {
                                         : st === "pending" ? qsTr("needs approval") : ""
                                     color: (st === "denied" || st === "error") ? "#ff6b73"
                                          : st === "pending" ? "#f07178" : Kirigami.Theme.disabledTextColor
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                                 QQC2.Label {
                                     text: toolLine.expanded ? "▾" : "▸"
                                     opacity: 0.6
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                             }
                         }
@@ -406,10 +404,10 @@ Item {
                             Layout.fillWidth: true
                             Layout.leftMargin: Kirigami.Units.largeSpacing
                             implicitHeight: approvalCol.implicitHeight + Kirigami.Units.largeSpacing * 2
-                            radius: 8
-                            color: Qt.rgba(0.776, 0.180, 0.227, 0.10)
+                            radius: 16
+                            color: Theme.chip
                             border.width: 1
-                            border.color: Qt.rgba(0.776, 0.180, 0.227, 0.55)
+                            border.color: Qt.rgba(0.776, 0.180, 0.227, 0.45)
                             ColumnLayout {
                                 id: approvalCol
                                 anchors.fill: parent
@@ -426,37 +424,22 @@ Item {
                                     text: qsTr("The model wants to do this on your computer.")
                                     wrapMode: Text.Wrap
                                     opacity: 0.65
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                                 RowLayout {
                                     spacing: Kirigami.Units.smallSpacing
-                                    QQC2.Button {
-                                        id: allowBtn
+                                    AppButton {
                                         objectName: "approveAllow"
                                         text: qsTr("Allow")
-                                        hoverEnabled: true
-                                        background: Rectangle {
-                                            implicitWidth: 76
-                                            implicitHeight: 28
-                                            radius: 6
-                                            color: allowBtn.down ? Qt.darker(Theme.accent, 1.2)
-                                                 : allowBtn.hovered ? Theme.accentHover : Theme.accent
-                                        }
-                                        contentItem: QQC2.Label {
-                                            text: allowBtn.text
-                                            color: "#ffffff"
-                                            font.bold: true
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
+                                        primary: true
                                         onClicked: backend.approveTool(toolLine.index, "allow")
                                     }
-                                    QQC2.Button {
+                                    AppButton {
                                         objectName: "approveChat"
                                         text: qsTr("Allow for this chat")
                                         onClicked: backend.approveTool(toolLine.index, "chat")
                                     }
-                                    QQC2.Button {
+                                    AppButton {
                                         objectName: "approveDeny"
                                         text: qsTr("Deny")
                                         onClicked: backend.approveTool(toolLine.index, "deny")
@@ -473,7 +456,7 @@ Item {
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             color: Kirigami.Theme.disabledTextColor
-                            font: Kirigami.Theme.smallFont
+                            font: Theme.smallFont
                         }
                     }
                 }
@@ -500,7 +483,7 @@ Item {
                         color: Kirigami.Theme.textColor
                         selectedTextColor: Kirigami.Theme.highlightedTextColor
                         selectionColor: Theme.accent
-                        font: Kirigami.Theme.defaultFont
+                        font: Theme.defaultFont
                         onLinkActivated: (link) => Qt.openUrlExternally(link)
                         HoverHandler { cursorShape: md.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                     }
@@ -538,7 +521,7 @@ Item {
                     icon.name: done ? "checkmark" : "edit-copy"
                     text: done ? qsTr("Copied") : qsTr("Copy answer")
                     display: QQC2.AbstractButton.TextBesideIcon
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                     opacity: 0.7
                     onClicked: { backend.copyText(msg.msgText); done = true; resetTimer.restart() }
                     Timer { id: resetTimer; interval: 1500; onTriggered: copyAll.done = false }

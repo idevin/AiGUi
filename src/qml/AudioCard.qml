@@ -73,7 +73,7 @@ Rectangle {
                                        f.bit_depth ? f.bit_depth + "-bit" : "", f.bitrate_kbps ? f.bitrate_kbps + " kbps" : "",
                                        card.dur(f.duration_s), (f.size_mb || 0) + " MB"].filter(x => x).join(" · ")
                          : card.failed ? qsTr("Analysis failed") : card.info.stage || ""
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                     opacity: 0.7
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -121,7 +121,7 @@ Rectangle {
                 anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 4
                 text: qsTr("Spectrogram (log frequency)")
                 color: "white"; opacity: 0.8
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
             }
         }
 
@@ -177,7 +177,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: card.done
             spacing: 2
-            QQC2.Label { text: qsTr("Spectral balance"); font: Kirigami.Theme.smallFont; opacity: 0.7 }
+            QQC2.Label { text: qsTr("Spectral balance"); font: Theme.smallFont; opacity: 0.7 }
             Repeater {
                 model: [
                     { name: qsTr("Low (20–250 Hz)"), v: card.sub("spectrum.low_pct") || 0 },
@@ -187,7 +187,7 @@ Rectangle {
                 delegate: RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    QQC2.Label { text: modelData.name; font: Kirigami.Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 8 }
+                    QQC2.Label { text: modelData.name; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 8 }
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: Kirigami.Units.smallSpacing * 2
@@ -199,7 +199,7 @@ Rectangle {
                             Behavior on width { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
                         }
                     }
-                    QQC2.Label { text: Number(modelData.v).toFixed(0) + " %"; font: Kirigami.Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5; horizontalAlignment: Text.AlignRight }
+                    QQC2.Label { text: Number(modelData.v).toFixed(0) + " %"; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5; horizontalAlignment: Text.AlignRight }
                 }
             }
         }
@@ -211,7 +211,7 @@ Rectangle {
             spacing: 2
             QQC2.Label {
                 text: qsTr("Speech (%1, whisper.cpp)").arg(card.sub("speech.language") || "?")
-                font: Kirigami.Theme.smallFont; opacity: 0.7
+                font: Theme.smallFont; opacity: 0.7
             }
             TextEdit {
                 Layout.fillWidth: true
@@ -225,7 +225,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: card.done && !card.sub("speech.text") && !!(card.sub("speech.note") || card.sub("speech.error"))
             text: qsTr("Speech recognition: %1").arg(card.sub("speech.error") || card.sub("speech.note") || "")
-            font: Kirigami.Theme.smallFont; opacity: 0.55
+            font: Theme.smallFont; opacity: 0.55
             wrapMode: Text.Wrap
         }
 
@@ -238,21 +238,21 @@ Rectangle {
                 text: qsTr("Copy JSON")
                 visible: card.done
                 display: QQC2.AbstractButton.TextBesideIcon
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 onClicked: backend.copyReport(card.uid)
             }
             QQC2.ToolButton {
                 icon.name: "view-refresh"
                 text: (backend.whisperReady && backend.transcribeEnabled) ? qsTr("Re-analyse with speech") : qsTr("Re-analyse")
                 display: QQC2.AbstractButton.TextBesideIcon
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 onClicked: backend.reanalyze(card.uid)
             }
             Item { Layout.fillWidth: true }
             QQC2.Label {
                 visible: card.done
                 text: qsTr("analysed in %1 s").arg(card.n(card.rep.elapsed_s, 1))
-                font: Kirigami.Theme.smallFont; opacity: 0.5
+                font: Theme.smallFont; opacity: 0.5
             }
         }
     }

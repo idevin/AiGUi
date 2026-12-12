@@ -6,7 +6,12 @@ Features:
 
 - model picker and Ollama status, streaming answers with Stop, local chat history;
 - markdown with copyable code blocks, collapsible reasoning for thinking models (qwen3 etc.);
-- a dark user interface only (the desktop light/dark scheme is ignored);
+- a dark user interface only (the desktop light/dark scheme is ignored), in a calm Bento style:
+  graphite rounded cards, soft shadows and a sparing crimson accent (Inter font, SIL OFL, bundled);
+- an info column on the right with live values from Ollama and the GPU: model and quantization,
+  context used of the loaded window, GPU memory (nvidia-smi) and tokens/s of the last reply. It is
+  polled every 3 s only while visible, can be collapsed (the state is remembered) and hides itself on
+  narrow windows;
 - **audio analysis**: attach audio files and ask the model about them;
 - **processing plans**: the model proposes a chain of edits; after you click Run they are
   applied locally (ffmpeg / scipy) to a new file.

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import AiGUi 1.0
 
@@ -17,19 +18,28 @@ Rectangle {
     Kirigami.Theme.highlightColor: Theme.accent
     Kirigami.Theme.focusColor: Theme.accent
     Kirigami.Theme.hoverColor: Theme.accentHover
-    color: Kirigami.Theme.backgroundColor
-    clip: true
+    color: "transparent"
+    clip: false
+
+    Panel { kind: "sidebar"; anchors.fill: parent; z: -1 }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Kirigami.Units.largeSpacing
+        anchors.margins: 16
         spacing: Kirigami.Units.smallSpacing
 
         RowLayout {
             Layout.fillWidth: true
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
-            Item { Layout.fillWidth: true }
+            QQC2.Label {
+                Layout.fillWidth: true
+                text: "AiGUi"
+                font.family: Theme.bodyFamily
+                font.pixelSize: 21
+                font.weight: Font.DemiBold
+                color: Kirigami.Theme.textColor
+            }
             AnimeIconButton {
                 id: searchBtn
                 objectName: "searchChatsButton"
@@ -53,8 +63,11 @@ Rectangle {
             ListView {
                 id: chatList
                 model: backend.sidebarRows
-                spacing: 2
+                spacing: 4
                 clip: true
+                leftMargin: 6
+                rightMargin: 10
+                topMargin: 4
                 boundsBehavior: Flickable.StopAtBounds
 
                 delegate: QQC2.ItemDelegate {
@@ -66,13 +79,24 @@ Rectangle {
                     readonly property bool isProject: rowType === "project"
                     readonly property bool isArchivedSection: rowType === "archived-section"
                     readonly property bool isArchivedChat: rowType === "chat" && !!(modelData.archived)
-                    width: ListView.view.width
+                    width: ListView.view.width - ListView.view.leftMargin - ListView.view.rightMargin
                     highlighted: rowType === "chat" && modelData.id === backend.currentChatId
                     hoverEnabled: rowType !== "section"
-                    background: Rectangle {
-                        radius: 8
-                        color: del.highlighted ? Theme.accent
-                             : (del.hovered && !del.isSection ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+                    leftPadding: 24
+                    background: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: del.hovered && !del.highlighted && !del.isSection
+                            radius: Theme.surface("row").radius
+                            color: Qt.rgba(1, 1, 1, 0.06)
+                        }
+                        Panel { kind: "row"; anchors.fill: parent; visible: del.highlighted }
+                        Rectangle {
+                            visible: del.highlighted
+                            width: 3; height: 18; radius: 2
+                            x: -4; anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.accent
+                        }
                     }
                     opacity: 0
                     Component.onCompleted: appear.start()
@@ -90,7 +114,8 @@ Rectangle {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: del.modelData.title || ""
-                            font: Kirigami.Theme.smallFont
+                            font.family: Theme.bodyFamily
+                            font.pointSize: Theme.smallFont.pointSize
                             opacity: 0.45
                         }
 
@@ -103,14 +128,15 @@ Rectangle {
                             spacing: Kirigami.Units.smallSpacing
                             QQC2.Label {
                                 text: del.modelData.title || qsTr("Archived")
-                                font: Kirigami.Theme.smallFont
+                                font.family: Theme.bodyFamily
+                                font.pointSize: Theme.smallFont.pointSize
                                 opacity: 0.55
                                 Layout.fillWidth: true
                             }
                             QQC2.Label {
                                 text: del.modelData.expanded ? "▾" : "▸"
                                 opacity: 0.45
-                                font: Kirigami.Theme.smallFont
+                                font: Theme.smallFont
                             }
                         }
 
@@ -174,7 +200,7 @@ Rectangle {
                                 QQC2.Label {
                                     text: del.modelData.when || ""
                                     opacity: 0.6
-                                    font: Kirigami.Theme.smallFont
+                                    font: Theme.smallFont
                                 }
                             }
                             QQC2.ToolButton {
@@ -207,6 +233,7 @@ Rectangle {
                                 QQC2.Menu {
                                     id: rowMenu
                                     objectName: "chatActionsMenu"
+                                    background: Panel { kind: "menu"; implicitWidth: 168 }
                                     QQC2.MenuItem {
                                         text: del.isArchivedChat ? qsTr("Unarchive") : qsTr("Archive")
                                         onTriggered: {
@@ -282,7 +309,7 @@ Rectangle {
                 text: backend.currentModel || ""
                 elide: Text.ElideLeft
                 opacity: 0.55
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 QQC2.ToolTip.visible: modelNameHover.hovered && text.length > 0
                 QQC2.ToolTip.text: text
                 HoverHandler { id: modelNameHover }

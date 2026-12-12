@@ -646,6 +646,8 @@ class Backend(QObject):
     imageGenChanged = Signal()
     imageFinished = Signal(str, str)  # (uid, error)
     projectIndexChanged = Signal()
+    infoChanged = Signal()
+    infoPanelOpenChanged = Signal()
 
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
@@ -696,6 +698,16 @@ class Backend(QObject):
         self._sidebar = []
         self._embed_pref = ""
         self._index_status = ""
+        # Info column (model, context, GPU memory, speed); polled only while it is visible.
+        self._info_panel_open = True
+        self._info_active = False
+        self._usage = {}
+        self._speed_hist = []
+        self._ps = {}
+        self._show_cache = {}
+        self._show_pending = set()
+        self._gpu = {}
+        self._gpu_proc = None
         self._agent_steps = 0
         self._turn_messages = None
         self._answer_prefix = ""
@@ -715,6 +727,9 @@ class Backend(QObject):
         self.status_timer.setInterval(5000)
         self.status_timer.timeout.connect(self.checkStatus)
         self.status_timer.start()
+        self.info_timer = QTimer(self)
+        self.info_timer.setInterval(3000)
+        self.info_timer.timeout.connect(self._poll_info)
         QTimer.singleShot(0, self.checkStatus)
 
     # ---------- properties ----------
@@ -1020,6 +1035,145 @@ class Backend(QObject):
 
     previewUserMenu = Property(bool, _get_preview_user_menu, _set_preview_user_menu, notify=previewUserMenuChanged)
 
+    # ---------- info column ----------
+    def _get_info_open(self): return self._info_panel_open
+    def _set_info_open(self, v):
+        v = bool(v)
+        if v != self._info_panel_open:
+            self._info_panel_open = v
+            self.infoPanelOpenChanged.emit()
+            self._save_settings()
+    infoPanelOpen = Property(bool, _get_info_open, _set_info_open, notify=infoPanelOpenChanged)
+
+    @Slot(bool)
+    def setInfoActive(self, active):
+        """The info column asks for live data only while it is on screen."""
+        active = bool(active)
+        if active == self._info_active:
+            return
+        self._info_active = active
+        if active:
+            self._poll_info()
+            self.info_timer.start()
+        else:
+            self.info_timer.stop()
+
+    def _get_info(self):
+        m = self._show_cache.get(self._current_model, {})
+        ps = self._ps if self._ps.get("name") == self._current_model else {}
+        used = int(self._usage.get("prompt", 0)) + int(self._usage.get("eval", 0))
+        total = int(ps.get("context") or 0)
+        g = self._gpu
+        return {
+            "model": self._current_model or "",
+            "quant": m.get("quant", ""),
+            "params": m.get("params", ""),
+            "family": m.get("family", ""),
+            "diskBytes": int(m.get("size", 0) or 0),
+            "loaded": bool(ps),
+            "ctxUsed": used,
+            "ctxTotal": total,
+            "gpuUsed": int(g.get("used", 0)),
+            "gpuTotal": int(g.get("total", 0)),
+            "gpuName": g.get("name", ""),
+            "gpuSource": g.get("source", ""),
+            "ollamaVram": int(ps.get("vram") or 0),
+            "ollamaSize": int(ps.get("size") or 0),
+            "speed": float(self._usage.get("speed", 0.0)),
+            "speedHist": list(self._speed_hist),
+        }
+    info = Property("QVariantMap", _get_info, notify=infoChanged)
+
+    def _poll_info(self):
+        if not self._info_active:
+            return
+        model = self._current_model
+        def ps_done(r):
+            ok = r.error() == QNetworkReply.NetworkError.NoError
+            ps = {}
+            if ok:
+                try:
+                    for e in json.loads(bytes(r.readAll()).decode()).get("models", []):
+                        if e.get("name") == model or e.get("model") == model:
+                            ps = {"name": model, "size": e.get("size", 0), "vram": e.get("size_vram", 0),
+                                  "context": e.get("context_length", 0)}
+                            break
+                except Exception:
+                    pass
+            if ps != self._ps:
+                self._ps = ps
+                self.infoChanged.emit()
+        self._get("/api/ps", ps_done, 2500)
+        if model and model not in self._show_cache and model not in self._show_pending:
+            self._show_pending.add(model)
+            req = QNetworkRequest(QUrl(OLLAMA + "/api/show"))
+            req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+            req.setTransferTimeout(4000)
+            rr = self.nam.post(req, QByteArray(json.dumps({"model": model}).encode()))
+            def show_done(r=rr, model=model):
+                self._show_pending.discard(model)
+                try:
+                    if r.error() == QNetworkReply.NetworkError.NoError:
+                        d = json.loads(bytes(r.readAll()).decode())
+                        det = d.get("details") or {}
+                        self._show_cache[model] = {"quant": det.get("quantization_level", ""),
+                                                   "params": det.get("parameter_size", ""),
+                                                   "family": det.get("family", "")}
+                        self._fill_model_size(model)
+                        self.infoChanged.emit()
+                except Exception:
+                    pass
+                r.deleteLater()
+            rr.finished.connect(show_done)
+        self._poll_gpu()
+
+    def _fill_model_size(self, model):
+        def done(r):
+            try:
+                for e in json.loads(bytes(r.readAll()).decode()).get("models", []):
+                    if e.get("name") == model and model in self._show_cache:
+                        self._show_cache[model]["size"] = e.get("size", 0)
+                        self.infoChanged.emit()
+            except Exception:
+                pass
+        self._get("/api/tags", done, 3000)
+
+    def _poll_gpu(self):
+        if self._gpu_proc is not None:
+            return
+        exe = shutil.which("nvidia-smi")
+        if not exe:
+            return
+        p = QProcess(self)
+        self._gpu_proc = p
+        def finished(code=0, status=None):
+            out = bytes(p.readAllStandardOutput()).decode(errors="replace").strip().splitlines()
+            try:
+                used, total, name = [x.strip() for x in out[0].split(",", 2)]
+                g = {"used": int(float(used)) * 1024 * 1024, "total": int(float(total)) * 1024 * 1024,
+                     "name": name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", ""), "source": "nvidia-smi"}
+                if g != self._gpu:
+                    self._gpu = g
+                    self.infoChanged.emit()
+            except Exception:
+                pass
+            self._gpu_proc = None
+            p.deleteLater()
+        p.finished.connect(finished)
+        p.errorOccurred.connect(lambda *_: (setattr(self, "_gpu_proc", None), p.deleteLater()))
+        p.start(exe, ["--query-gpu=memory.used,memory.total,name", "--format=csv,noheader,nounits"])
+
+    def _note_usage(self, o):
+        n, d = int(o.get("eval_count", 0) or 0), int(o.get("eval_duration", 0) or 0)
+        pe = int(o.get("prompt_eval_count", 0) or 0)
+        if not (n or pe):
+            return
+        speed = (n / (d / 1e9)) if n and d else 0.0
+        self._usage = {"prompt": pe, "eval": n, "speed": speed}
+        if speed:
+            self._speed_hist = (self._speed_hist + [round(speed, 1)])[-12:]
+        self.infoChanged.emit()
+
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
@@ -1048,6 +1202,7 @@ class Backend(QObject):
                 self._image_steps = max(1, min(int(s["image_steps"]), 60))
             self._image_refine = bool(s.get("image_refine", False))
             self._embed_pref = str(s.get("embed_model") or "")
+            self._info_panel_open = bool(s.get("info_panel", True))
         except Exception:
             pass
 
@@ -1062,7 +1217,8 @@ class Backend(QObject):
                                                "image_size": self._image_size,
                                                "image_steps": self._image_steps,
                                                "image_refine": self._image_refine,
-                                               "embed_model": self._embed_pref}))
+                                               "embed_model": self._embed_pref,
+                                               "info_panel": self._info_panel_open}))
         except Exception:
             pass
 
@@ -1096,7 +1252,7 @@ class Backend(QObject):
             d = {"role": m["msgRole"], "content": m.get("msgText", ""),
                  "thinking": m.get("thinking", ""), "error": m.get("errorText", ""),
                  "model": m.get("modelName", ""), "stats": m.get("stats", "")}
-            for k in ("kind", "card", "plan", "uid", "toolLog"):
+            for k in ("kind", "card", "plan", "uid", "toolLog", "usage"):
                 if m.get(k):
                     d[k] = m[k]
             msgs.append(d)
@@ -1277,6 +1433,7 @@ class Backend(QObject):
                 n, d = o.get("eval_count", 0), o.get("eval_duration", 0)
                 if n and d:
                     self._stats = f"{n} tokens · {n / (d / 1e9):.1f} tok/s"
+                self._note_usage(o)
         return delta
 
     def _on_ready(self):
@@ -1429,7 +1586,7 @@ class Backend(QObject):
                                         "via": "tools" if self._tool_calls else "text"})
         if self._aborted:
             self._stats = (self._stats + " · " if self._stats else "") + "stopped"
-        self.msgs.update_last(streaming=False, errorText=err, stats=self._stats)
+        self.msgs.update_last(streaming=False, errorText=err, stats=self._stats, usage=dict(self._usage))
         self._set_waiting(False)
         self._set_busy(False)
         self._persist()
@@ -1807,6 +1964,8 @@ class Backend(QObject):
         self.stop()
         self._chat = None
         self.msgs.reset([])
+        self._usage = {}
+        self.infoChanged.emit()
         self.currentChatIdChanged.emit()
         self._sync_project_watcher()
 
@@ -1829,7 +1988,7 @@ class Backend(QObject):
                           "streaming": False, "isNew": False,
                           "kind": m.get("kind", "text"), "card": m.get("card") or {},
                           "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
-                          "toolLog": m.get("toolLog") or []})
+                          "toolLog": m.get("toolLog") or [], "usage": m.get("usage") or {}})
             it = items[-1]
             if it["card"].get("state") == "analyzing":
                 it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
@@ -1839,6 +1998,9 @@ class Backend(QObject):
                 it["plan"] = dict(it["plan"], state="failed")
         self._chat = c
         self.msgs.reset(items)
+        last_usage = next((it["usage"] for it in reversed(items) if it.get("usage")), {})
+        self._usage = dict(last_usage)
+        self.infoChanged.emit()
         self.currentChatIdChanged.emit()
         proj = _chat_project(c)
         if proj.get("path"):

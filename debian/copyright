@@ -36,3 +36,8 @@ License: CC0-1.0
  .
  On Debian systems, the full text of the CC0 1.0 Universal license can be
  found in /usr/share/common-licenses/CC0-1.0.
+
+Files: src/qml/fonts/Inter.ttf
+Copyright: 2020 The Inter Project Authors (https://github.com/rsms/inter)
+License: OFL-1.1
+ The full text is installed next to the font (qml/fonts/OFL-Inter.txt).

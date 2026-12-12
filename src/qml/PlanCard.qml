@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 // Processing plan proposed by the model. Nothing runs until the user clicks "Run".
 // The plan is applied locally with ffmpeg/scipy and writes a new file
@@ -39,18 +40,18 @@ Rectangle {
                     : card.st === "failed" ? qsTr("failed")
                     : card.st === "rejected" ? qsTr("rejected") : ""
                 opacity: 0.6
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
             }
             Item { Layout.fillWidth: true }
             QQC2.Label {
                 visible: card.plan.via === "text"
                 text: qsTr("parsed from text")
-                font: Kirigami.Theme.smallFont; opacity: 0.5
+                font: Theme.smallFont; opacity: 0.5
             }
             QQC2.Label {
                 visible: card.st === "done" && (card.plan.backend || "") === "dsp"
                 text: qsTr("applied locally")
-                font: Kirigami.Theme.smallFont; opacity: 0.5
+                font: Theme.smallFont; opacity: 0.5
             }
         }
 
@@ -94,7 +95,7 @@ Rectangle {
                     QQC2.Label {
                         visible: (stepRow.modelData.result || "").length > 0
                         text: stepRow.modelData.result || ""
-                        font: Kirigami.Theme.smallFont
+                        font: Theme.smallFont
                         color: stepRow.modelData.state === "error" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
@@ -106,7 +107,7 @@ Rectangle {
         QQC2.Label {
             visible: card.st === "done" && (card.plan.output || "").length > 0
             text: qsTr("Saved as %1").arg(card.plan.output || "")
-            font: Kirigami.Theme.smallFont
+            font: Theme.smallFont
             opacity: 0.7
             wrapMode: Text.WrapAnywhere
             Layout.fillWidth: true
@@ -116,18 +117,18 @@ Rectangle {
             Layout.fillWidth: true
             visible: card.st === "proposed" || card.st === "failed"
             Item { Layout.fillWidth: true }
-            QQC2.Button {
+            AppButton {
                 visible: card.st === "proposed" || card.st === "failed"
                 text: qsTr("Reject")
                 icon.name: "dialog-cancel"
                 enabled: !backend.planRunning
                 onClicked: backend.rejectPlan(card.uid)
             }
-            QQC2.Button {
+            AppButton {
                 visible: card.st === "proposed" || card.st === "failed"
                 text: card.st === "failed" ? qsTr("Run again") : qsTr("Run")
                 icon.name: "media-playback-start"
-                highlighted: true
+                primary: true
                 enabled: card.canRun
                 onClicked: backend.executePlan(card.uid)
             }

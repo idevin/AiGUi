@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import AiGUi 1.0
 
@@ -10,7 +11,18 @@ Item {
     property bool sidebarOpen: true
     property string pendingId: ""
     property bool stick: true
+    property bool infoFits: false
+    property bool infoOpen: true
     signal toggleSidebar()
+    signal toggleInfo()
+    readonly property string chatTitle: {
+        const cs = backend.chats || []
+        for (let i = 0; i < cs.length; ++i)
+            if (cs[i].id === backend.currentChatId) return cs[i].title || ""
+        return ""
+    }
+
+    Panel { kind: "chat"; anchors.fill: parent; z: -1 }
 
     function switchTo(cid) {
         if (cid !== "" && cid === backend.currentChatId)
@@ -75,10 +87,12 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
+        anchors.margins: 8
         spacing: 0
 
         QQC2.ToolBar {
             Layout.fillWidth: true
+            background: Item {}
             contentItem: RowLayout {
                 spacing: Kirigami.Units.smallSpacing
                 QQC2.ToolButton {
@@ -89,7 +103,37 @@ Item {
                     QQC2.ToolTip.text: text
                     onClicked: view.toggleSidebar()
                 }
+                QQC2.Label {
+                    text: view.chatTitle
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 420
+                }
                 Item { Layout.fillWidth: true }
+                Item {
+                    visible: (backend.currentModel || "").length > 0
+                    implicitWidth: pillLbl.implicitWidth + 30
+                    implicitHeight: 30
+                    Panel { kind: "pill"; anchors.fill: parent }
+                    QQC2.Label {
+                        id: pillLbl
+                        anchors.centerIn: parent
+                        text: (backend.currentModel || "") + "  ·  local"
+                        font: Theme.smallFont
+                    }
+                }
+                QQC2.ToolButton {
+                    objectName: "infoToggle"
+                    visible: view.infoFits
+                    icon.name: view.infoOpen ? "sidebar-collapse-right" : "sidebar-expand-right"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: view.infoOpen ? qsTr("Hide info column") : qsTr("Show info column")
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: text
+                    onClicked: view.toggleInfo()
+                }
             }
         }
 
@@ -176,8 +220,6 @@ Item {
             }
         }
 
-        Kirigami.Separator { Layout.fillWidth: true }
-
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: inputFrame.implicitHeight + Theme.sectionSpacing * 2
@@ -187,19 +229,20 @@ Item {
             Kirigami.Theme.highlightColor: Theme.accent
             Kirigami.Theme.focusColor: Theme.accent
             Kirigami.Theme.hoverColor: Theme.accentHover
-            color: Kirigami.Theme.backgroundColor
+            color: "transparent"
 
             Rectangle {
                 id: inputFrame
                 objectName: "inputFrame"
                 anchors.fill: parent
                 anchors.margins: Theme.sectionSpacing
-                radius: Kirigami.Units.largeSpacing
-                color: Qt.rgba(1, 1, 1, 0.03)
-                border.width: input.activeFocus ? 2 : 1
-                border.color: input.activeFocus ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
+                radius: 24
+                color: "transparent"
+                border.width: input.activeFocus ? 1.5 : 0
+                border.color: Theme.accent
                 Behavior on border.color { ColorAnimation { duration: 140 } }
                 implicitHeight: inputRow.implicitHeight + 2
+                Panel { kind: "input"; anchors.fill: parent; z: -1 }
 
                 ColumnLayout {
                     id: inputRow
@@ -272,12 +315,7 @@ Item {
                                 }
                                 onAboutToShow: placeAboveButton()
                                 onOpened: placeAboveButton()
-                                background: Rectangle {
-                                    color: "#1e1e1e"
-                                    border.color: Qt.rgba(1, 1, 1, 0.14)
-                                    border.width: 1
-                                    radius: Kirigami.Units.largeSpacing
-                                }
+                                background: Panel { kind: "menu" }
                                 enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
                                 exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
 

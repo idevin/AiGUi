@@ -40,12 +40,7 @@ QQC2.Popup {
     }
     onClosed: if (previewOpen) previewOpen = false
 
-    background: Rectangle {
-        color: "#1e1e1e"
-        border.color: Qt.rgba(1, 1, 1, 0.14)
-        border.width: 1
-        radius: Kirigami.Units.largeSpacing
-    }
+    background: Panel { kind: "dialog" }
     QQC2.Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
 
     ColumnLayout {
@@ -56,13 +51,13 @@ QQC2.Popup {
         QQC2.Label {
             text: qsTr("Settings")
             font.weight: Font.DemiBold
-            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
+            font.pointSize: Theme.defaultFont.pointSize * 1.15
             Layout.bottomMargin: Theme.titleSpacing - Theme.sectionSpacing
         }
 
         ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: qsTr("Model"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: qsTr("Model"); opacity: 0.7; font: Theme.smallFont }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.sectionSpacing
@@ -125,12 +120,12 @@ QQC2.Popup {
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
             spacing: 2
-            QQC2.Label { text: qsTr("App control tools"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: qsTr("App control tools"); opacity: 0.7; font: Theme.smallFont }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 opacity: 0.55
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
                 text: qsTr("Without asking: list_windows, ui_tree, screen_look, volume and media status, clipboard read.") + "\n"
                     + qsTr("Ask first: focus/close/minimize window, launch_app, media_control, volume, notify, open_path, open_url, dbus_call, ui_click, ui_set_text, x_click, x_type, x_key.")
             }
@@ -138,7 +133,7 @@ QQC2.Popup {
 
         ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: qsTr("Interface scaling"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: qsTr("Interface scaling"); opacity: 0.7; font: Theme.smallFont }
             AppComboBox {
                 id: scaleBox
                 Layout.fillWidth: true
@@ -154,7 +149,7 @@ QQC2.Popup {
 
         ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: qsTr("Image generation"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: qsTr("Image generation"); opacity: 0.7; font: Theme.smallFont }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.sectionSpacing
@@ -217,14 +212,14 @@ QQC2.Popup {
             QQC2.Label {
                 text: backend.comfyOnline ? qsTr("ComfyUI online") : qsTr("ComfyUI offline — start the comfyui service")
                 color: backend.comfyOnline ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
             }
         }
 
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: qsTr("Project index"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: qsTr("Project index"); opacity: 0.7; font: Theme.smallFont }
             AppComboBox {
                 id: embedBox
                 Layout.fillWidth: true
@@ -245,9 +240,9 @@ QQC2.Popup {
                 text: backend.projectIndexStatus
                 wrapMode: Text.Wrap
                 opacity: 0.65
-                font: Kirigami.Theme.smallFont
+                font: Theme.smallFont
             }
-            QQC2.Button {
+            AppButton {
                 text: qsTr("Rebuild index")
                 Layout.alignment: Qt.AlignLeft
                 onClicked: backend.rebuildProjectIndex()
@@ -277,7 +272,7 @@ QQC2.Popup {
                 onClicked: backend.restartAndApply()
                 background: Rectangle {
                     implicitHeight: Theme.inputHeight
-                    radius: 8
+                    radius: 12
                     color: restartBtn.down ? Qt.darker(Theme.accent, 1.15)
                                            : (restartBtn.hovered ? Qt.lighter(Theme.accent, 1.08)
                                                                  : Theme.accent)

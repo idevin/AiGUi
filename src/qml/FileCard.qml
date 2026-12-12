@@ -46,7 +46,7 @@ Rectangle {
                         const size = kb >= 1024 ? (kb / 1024).toFixed(1) + " MB" : kb.toFixed(1) + " KB"
                         return kind + " · " + size
                     }
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                     opacity: 0.7
                     Layout.fillWidth: true
                 }

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Rectangle {
     id: tile
@@ -23,7 +24,7 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
         spacing: 0
-        QQC2.Label { text: tile.title; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true }
-        QQC2.Label { text: tile.value; font.weight: Font.DemiBold; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15; elide: Text.ElideRight; Layout.fillWidth: true }
+        QQC2.Label { text: tile.title; font: Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true }
+        QQC2.Label { text: tile.value; font.weight: Font.DemiBold; font.pointSize: Theme.defaultFont.pointSize * 1.15; elide: Text.ElideRight; Layout.fillWidth: true }
     }
 }

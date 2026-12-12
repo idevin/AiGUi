@@ -59,7 +59,7 @@ Rectangle {
                                        (card.info.elapsed_s > 0) ? qsTr("%1 s").arg(Number(card.info.elapsed_s).toFixed(1)) : ""
                                       ].filter(x => x).join(" · ")
                         : (card.info.stage || qsTr("Generating…"))
-                    font: Kirigami.Theme.smallFont
+                    font: Theme.smallFont
                     opacity: 0.7
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
@@ -104,13 +104,13 @@ Rectangle {
             visible: card.done
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Button {
+            AppButton {
                 text: qsTr("Save")
                 icon.name: "document-save"
                 display: QQC2.AbstractButton.TextBesideIcon
                 onClicked: saveDialog.open()
             }
-            QQC2.Button {
+            AppButton {
                 text: qsTr("Open")
                 icon.name: "document-open"
                 display: QQC2.AbstractButton.TextBesideIcon
