@@ -1146,9 +1146,10 @@ class Backend(QObject):
             return
         p = QProcess(self)
         self._gpu_proc = p
+
         def finished(code=0, status=None):
-            out = bytes(p.readAllStandardOutput()).decode(errors="replace").strip().splitlines()
             try:
+                out = bytes(p.readAllStandardOutput()).decode(errors="replace").strip().splitlines()
                 used, total, name = [x.strip() for x in out[0].split(",", 2)]
                 g = {"used": int(float(used)) * 1024 * 1024, "total": int(float(total)) * 1024 * 1024,
                      "name": name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", ""), "source": "nvidia-smi"}
@@ -1157,10 +1158,18 @@ class Backend(QObject):
                     self.infoChanged.emit()
             except Exception:
                 pass
-            self._gpu_proc = None
-            p.deleteLater()
+            finally:
+                self._gpu_proc = None
+                try:
+                    p.deleteLater()
+                except RuntimeError:
+                    pass
+
+        def failed(err):
+            if err == QProcess.ProcessError.FailedToStart:
+                self._gpu_proc = None
         p.finished.connect(finished)
-        p.errorOccurred.connect(lambda *_: (setattr(self, "_gpu_proc", None), p.deleteLater()))
+        p.errorOccurred.connect(failed)
         p.start(exe, ["--query-gpu=memory.used,memory.total,name", "--format=csv,noheader,nounits"])
 
     def _note_usage(self, o):
