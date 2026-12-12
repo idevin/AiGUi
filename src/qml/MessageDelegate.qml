@@ -129,21 +129,27 @@ Item {
                     repeat: false
                     onTriggered: userMsgMenu.popup(userBubble, userBubble.width * 0.55, userBubble.height * 0.7)
                 }
-                background: Panel { kind: "menu"; implicitWidth: 168 }
+                background: Panel { kind: "menu"; implicitWidth: 180 }
                 QQC2.MenuItem {
                     id: retryItem
                     objectName: "userRetryItem"
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 8
+                        color: retryItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                             : retryItem.hovered ? Theme.popupHover : "transparent"
+                    }
                     text: qsTr("Retry")
                     icon.source: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
                     icon.width: 18
                     icon.height: 18
                     icon.color: "transparent"
                     contentItem: RowLayout {
-                        spacing: 8
+                        spacing: 12
                         Image {
                             source: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
                             sourceSize.width: 36
                             sourceSize.height: 36
                             fillMode: Image.PreserveAspectFit
@@ -160,11 +166,29 @@ Item {
                     id: copyItem
                     objectName: "userCopyItem"
                     text: qsTr("Copy")
-                    contentItem: QQC2.Label {
-                        text: copyItem.text
-                        color: Theme.popupText
-                        leftPadding: copyItem.indicator ? 0 : 26
-                        verticalAlignment: Text.AlignVCenter
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 8
+                        color: copyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                             : copyItem.hovered ? Theme.popupHover : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 12
+                        Image {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            source: (typeof copyMenuIconPath !== "undefined") ? copyMenuIconPath : ""
+                            sourceSize.width: 48
+                            sourceSize.height: 48
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                        }
+                        QQC2.Label {
+                            text: copyItem.text
+                            color: Theme.popupText
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                     onTriggered: {
                         if (userText.selectedText.length > 0)

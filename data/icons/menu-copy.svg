@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="w" x1="10" y1="8" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dcdce4"/>
+    </linearGradient>
+    <linearGradient id="r" x1="10" y1="8" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8a92"/><stop offset="1" stop-color="#ff5c68"/>
+    </linearGradient>
+  </defs>
+  <!-- Copy: two sheets. -->
+  <rect x="22" y="8" width="32" height="38" rx="6" fill="url(#w)" opacity="0.55"/>
+  <rect x="10" y="18" width="32" height="38" rx="6" fill="url(#w)"/>
+  <path d="M18 30h16M18 38h16M18 46h10" stroke="#4a4a54" stroke-width="3.2" stroke-linecap="round" opacity="0.7"/>
+</svg>

@@ -78,6 +78,22 @@ RETRY_ICON = next((p for p in (
     HERE / "icons" / "retry-anime.svg",
     HERE.parent / "data" / "icons" / "retry-anime.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "retry-anime.svg")
+ARCHIVE_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-archive.svg",
+    HERE.parent / "data" / "icons" / "menu-archive.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-archive.svg")
+UNARCHIVE_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-unarchive.svg",
+    HERE.parent / "data" / "icons" / "menu-unarchive.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-unarchive.svg")
+DELETE_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-delete.svg",
+    HERE.parent / "data" / "icons" / "menu-delete.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-delete.svg")
+COPY_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-copy.svg",
+    HERE.parent / "data" / "icons" / "menu-copy.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-copy.svg")
 PROJECT_TINTS = ("#3ce7f0", "#ff6eb6", "#b388ff", "#7dffb3", "#ffd166", "#7ab8ff")
 MAX_PROJECT_STEPS = 6
 MAX_APP_STEPS = 14  # desktop tasks often need one call per click
@@ -313,6 +329,10 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
     ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
+    ctx.setContextProperty("archiveMenuIconPath", QUrl.fromLocalFile(str(ARCHIVE_MENU_ICON)))
+    ctx.setContextProperty("unarchiveMenuIconPath", QUrl.fromLocalFile(str(UNARCHIVE_MENU_ICON)))
+    ctx.setContextProperty("deleteMenuIconPath", QUrl.fromLocalFile(str(DELETE_MENU_ICON)))
+    ctx.setContextProperty("copyMenuIconPath", QUrl.fromLocalFile(str(COPY_MENU_ICON)))
     ctx.setContextProperty("thinkIconPath", QUrl.fromLocalFile(str(THINK_ICON)))
     ctx.setContextProperty("toolIconPath", QUrl.fromLocalFile(str(TOOL_ICON)))
 

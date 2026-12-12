@@ -233,9 +233,37 @@ Rectangle {
                                 QQC2.Menu {
                                     id: rowMenu
                                     objectName: "chatActionsMenu"
-                                    background: Panel { kind: "menu"; implicitWidth: 168 }
+                                    background: Panel { kind: "menu"; implicitWidth: 190 }
                                     QQC2.MenuItem {
+                                        id: archiveItem
+                                        objectName: "chatArchiveItem"
                                         text: del.isArchivedChat ? qsTr("Unarchive") : qsTr("Archive")
+                                        hoverEnabled: true
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: archiveItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                                                 : archiveItem.hovered ? Theme.popupHover : "transparent"
+                                        }
+                                        contentItem: RowLayout {
+                                            spacing: 12
+                                            Image {
+                                                Layout.preferredWidth: 22
+                                                Layout.preferredHeight: 22
+                                                source: del.isArchivedChat
+                                                    ? ((typeof unarchiveMenuIconPath !== "undefined") ? unarchiveMenuIconPath : "")
+                                                    : ((typeof archiveMenuIconPath !== "undefined") ? archiveMenuIconPath : "")
+                                                sourceSize.width: 48
+                                                sourceSize.height: 48
+                                                fillMode: Image.PreserveAspectFit
+                                                smooth: true
+                                            }
+                                            QQC2.Label {
+                                                text: archiveItem.text
+                                                color: Theme.popupText
+                                                Layout.fillWidth: true
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                        }
                                         onTriggered: {
                                             if (del.isArchivedChat)
                                                 backend.unarchiveChat(del.modelData.id)
@@ -245,12 +273,31 @@ Rectangle {
                                     }
                                     QQC2.MenuItem {
                                         id: deleteItem
+                                        objectName: "chatDeleteItem"
                                         text: qsTr("Delete")
-                                        contentItem: QQC2.Label {
-                                            text: deleteItem.text
-                                            color: "#ff6b73"
-                                            leftPadding: deleteItem.leftPadding
-                                            verticalAlignment: Text.AlignVCenter
+                                        hoverEnabled: true
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: deleteItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                                                 : deleteItem.hovered ? Theme.popupHover : "transparent"
+                                        }
+                                        contentItem: RowLayout {
+                                            spacing: 12
+                                            Image {
+                                                Layout.preferredWidth: 22
+                                                Layout.preferredHeight: 22
+                                                source: (typeof deleteMenuIconPath !== "undefined") ? deleteMenuIconPath : ""
+                                                sourceSize.width: 48
+                                                sourceSize.height: 48
+                                                fillMode: Image.PreserveAspectFit
+                                                smooth: true
+                                            }
+                                            QQC2.Label {
+                                                text: deleteItem.text
+                                                color: "#ff6b73"
+                                                Layout.fillWidth: true
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
                                         }
                                         onTriggered: backend.deleteChat(del.modelData.id)
                                     }
