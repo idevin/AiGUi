@@ -11,6 +11,7 @@ Rectangle {
     signal chatRequested(string cid)
     signal newChatRequested()
     property string previewMenuChatId: ""
+    function openSettings() { settingsPopup.open() }
 
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
@@ -32,14 +33,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label {
-                Layout.fillWidth: true
-                text: "AiGUi"
-                font.family: Theme.bodyFamily
-                font.pixelSize: 21
-                font.weight: Font.DemiBold
-                color: Kirigami.Theme.textColor
-            }
+            Item { Layout.fillWidth: true }
             AnimeIconButton {
                 id: searchBtn
                 objectName: "searchChatsButton"
