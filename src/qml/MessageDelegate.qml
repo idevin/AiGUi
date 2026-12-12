@@ -150,7 +150,7 @@ Item {
                         }
                         QQC2.Label {
                             text: retryItem.text
-                            color: "#f2f2f2"
+                            color: Theme.popupText
                             Layout.fillWidth: true
                         }
                     }
@@ -162,7 +162,7 @@ Item {
                     text: qsTr("Copy")
                     contentItem: QQC2.Label {
                         text: copyItem.text
-                        color: "#f2f2f2"
+                        color: Theme.popupText
                         leftPadding: copyItem.indicator ? 0 : 26
                         verticalAlignment: Text.AlignVCenter
                     }

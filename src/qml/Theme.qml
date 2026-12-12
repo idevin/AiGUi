@@ -35,6 +35,11 @@ QtObject {
     readonly property color hairlineStrong: Qt.rgba(1, 1, 1, 0.12)
     readonly property color shadowSoft: Qt.rgba(0, 0, 0, 0.5)
     readonly property color danger: "#ff6b73"
+    // Popups and context menus sit above the cards, so they use a lighter graphite.
+    readonly property color popupBg: "#33333a"
+    readonly property color popupBorder: Qt.rgba(1, 1, 1, 0.16)
+    readonly property color popupHover: Qt.rgba(0.776, 0.180, 0.227, 0.42)
+    readonly property color popupText: "#f6f6f8"
 
     property FontLoader fInter: FontLoader { source: "fonts/Inter.ttf" }
     readonly property string bodyFamily: fInter.status === FontLoader.Ready ? fInter.name : Kirigami.Theme.defaultFont.family
@@ -56,7 +61,7 @@ QtObject {
         case "row": return Object.assign(o, { fill: hover, radius: 16 })
         case "chip": return Object.assign(o, { fill: chip, border: hairline, bw: 1, radius: 14 })
         case "pill": return Object.assign(o, { fill: hover, radius: 15 })
-        case "menu": return Object.assign(o, { fill: cardRaised, border: hairlineStrong, bw: 1, radius: 16, shadow: 0.8, shadowColor: shadowSoft, shadowY: 10 })
+        case "menu": return Object.assign(o, { fill: popupBg, border: popupBorder, bw: 1, radius: 16, shadow: 0.8, shadowColor: shadowSoft, shadowY: 10 })
         case "dialog": return Object.assign(o, { fill: cardRaised, border: hairlineStrong, bw: 1, radius: 26, shadow: 1.0, shadowColor: Qt.rgba(0, 0, 0, 0.6), shadowY: 18 })
         case "approval": return Object.assign(o, { fill: chip, border: Qt.rgba(0.776, 0.180, 0.227, 0.45), bw: 1, radius: 16 })
         }

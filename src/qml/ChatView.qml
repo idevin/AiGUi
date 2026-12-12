@@ -329,11 +329,11 @@ Item {
                                     hoverEnabled: true
                                     background: Rectangle {
                                         radius: Kirigami.Units.largeSpacing / 1.5
-                                        color: mi.down ? Qt.rgba(1, 1, 1, 0.14)
-                                             : mi.hovered ? Theme.accentSoft
+                                        color: mi.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                                             : mi.hovered ? Theme.popupHover
                                              : "transparent"
                                         border.width: mi.hovered ? 1 : 0
-                                        border.color: Qt.rgba(1, 1, 1, 0.10)
+                                        border.color: Qt.rgba(1, 1, 1, 0.18)
                                         Behavior on color { ColorAnimation { duration: 140 } }
                                     }
                                     contentItem: RowLayout {
@@ -352,7 +352,7 @@ Item {
                                         QQC2.Label {
                                             text: mi.text
                                             Layout.fillWidth: true
-                                            color: "#f1f3f8"
+                                            color: Theme.popupText
                                             elide: Text.ElideRight
                                         }
                                     }
