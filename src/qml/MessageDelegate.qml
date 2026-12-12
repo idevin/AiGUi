@@ -241,10 +241,10 @@ Item {
                 visible: msg.thinking.length > 0
                 Layout.fillWidth: true
                 spacing: 0
-                property bool userSet: false
+                // Collapsed by default, also while streaming; only a click opens it.
                 property bool userExpanded: false
                 readonly property bool live: msg.streaming && msg.msgText.length === 0
-                readonly property bool expanded: userSet ? userExpanded : live
+                readonly property bool expanded: userExpanded
 
                 QQC2.AbstractButton {
                     id: thinkHeader
@@ -254,7 +254,7 @@ Item {
                     leftPadding: 0
                     hoverEnabled: true
                     Accessible.name: thinkBox.live ? qsTr("Thinking") : qsTr("Thoughts")
-                    onClicked: { thinkBox.userSet = true; thinkBox.userExpanded = !thinkBox.expanded }
+                    onClicked: thinkBox.userExpanded = !thinkBox.userExpanded
                     background: Rectangle {
                         radius: 6
                         color: thinkHeader.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
@@ -262,10 +262,14 @@ Item {
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.smallSpacing
-                        Kirigami.Icon {
-                            source: "lightbulb"
-                            implicitWidth: Kirigami.Units.iconSizes.small
-                            implicitHeight: Kirigami.Units.iconSizes.small
+                        Image {
+                            source: (typeof thinkIconPath !== "undefined") ? thinkIconPath : ""
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                            sourceSize.width: Kirigami.Units.iconSizes.small * 2
+                            sourceSize.height: Kirigami.Units.iconSizes.small * 2
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
                             SequentialAnimation on opacity {
                                 running: thinkBox.live
                                 loops: Animation.Infinite
@@ -289,17 +293,10 @@ Item {
                     opacity: thinkBox.expanded ? 1 : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.InOutCubic } }
                     Behavior on opacity { NumberAnimation { duration: Kirigami.Units.longDuration } }
-                    Rectangle {
-                        x: Kirigami.Units.smallSpacing * 2
-                        y: Kirigami.Units.smallSpacing
-                        width: 2
-                        height: thinkText.implicitHeight
-                        color: Kirigami.Theme.disabledTextColor
-                        opacity: 0.5
-                    }
                     TextEdit {
                         id: thinkText
-                        x: Kirigami.Units.largeSpacing * 2
+                        objectName: "thinkingBody"
+                        x: Kirigami.Units.largeSpacing
                         y: Kirigami.Units.smallSpacing
                         width: parent.width - x
                         text: msg.thinking
@@ -307,8 +304,11 @@ Item {
                         selectByMouse: true
                         wrapMode: TextEdit.Wrap
                         color: Kirigami.Theme.disabledTextColor
-                        font.italic: true
-                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        // Plain UI sans, regular weight, 1.5x smaller than the old small font.
+                        font.family: Kirigami.Theme.defaultFont.family
+                        font.italic: false
+                        font.weight: Font.Normal
+                        font.pointSize: Math.max(6, Math.round(Kirigami.Theme.smallFont.pointSize / 1.5 * 2) / 2)
                     }
                 }
             }
@@ -316,52 +316,85 @@ Item {
             // ----- project tool calls -----
             ColumnLayout {
                 id: toolLogBox
+                objectName: "toolLogBox"
                 visible: msg.toolLog && msg.toolLog.length > 0
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: 3
+                // Expanded state lives here, keyed by row index, so it survives
+                // the Repeater rebuilding its rows when toolLog changes.
+                property var openRows: ({})
                 Repeater {
                     model: msg.toolLog || []
                     delegate: ColumnLayout {
                         id: toolLine
+                        objectName: "toolRow"
                         required property var modelData
-                        property bool expanded: false
+                        required property int index
+                        readonly property bool expanded: !!toolLogBox.openRows[index]
                         Layout.fillWidth: true
                         spacing: 2
                         QQC2.AbstractButton {
                             id: toolHeader
+                            objectName: "toolRowHeader"
                             Layout.fillWidth: true
-                            padding: 0
-                            leftPadding: 0
+                            padding: 3
+                            leftPadding: 6
+                            rightPadding: 8
                             hoverEnabled: true
-                            onClicked: toolLine.expanded = !toolLine.expanded
+                            onClicked: {
+                                const o = Object.assign({}, toolLogBox.openRows)
+                                o[toolLine.index] = !toolLine.expanded
+                                toolLogBox.openRows = o
+                            }
                             background: Rectangle {
-                                radius: 6
-                                color: toolHeader.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                                radius: 7
+                                color: toolHeader.hovered ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04)
+                                border.width: 1
+                                border.color: toolLine.expanded ? Qt.rgba(0.776, 0.180, 0.227, 0.45) : Qt.rgba(1, 1, 1, 0.06)
                             }
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
                             contentItem: RowLayout {
                                 spacing: 6
+                                Image {
+                                    objectName: "toolRowIcon"
+                                    source: (typeof toolIconPath !== "undefined") ? toolIconPath : ""
+                                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                                    sourceSize.width: Kirigami.Units.iconSizes.small * 2
+                                    sourceSize.height: Kirigami.Units.iconSizes.small * 2
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                }
+                                QQC2.Label {
+                                    id: toolName
+                                    text: toolLine.modelData.name || "tool"
+                                    color: "#f07178"
+                                    font: Kirigami.Theme.smallFont
+                                }
                                 QQC2.Label {
                                     Layout.fillWidth: true
-                                    text: {
-                                        const name = toolLine.modelData.name || "tool"
-                                        const summary = toolLine.modelData.summary || ""
-                                        return summary ? (name + " · " + summary) : name
-                                    }
+                                    text: toolLine.modelData.summary || ""
+                                    visible: text.length > 0
                                     elide: Text.ElideRight
-                                    opacity: 0.72
+                                    opacity: 0.6
+                                    font: Kirigami.Theme.smallFont
+                                }
+                                Item { Layout.fillWidth: true; visible: !(toolLine.modelData.summary || "").length }
+                                QQC2.Label {
+                                    text: toolLine.expanded ? "▾" : "▸"
+                                    opacity: 0.6
                                     font: Kirigami.Theme.smallFont
                                 }
                             }
                         }
-                        TextEdit {
+                        QQC2.Label {
+                            objectName: "toolRowResult"
                             visible: toolLine.expanded
                             Layout.fillWidth: true
-                            Layout.leftMargin: 0
+                            Layout.leftMargin: Kirigami.Units.largeSpacing
                             text: toolLine.modelData.result || ""
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.Wrap
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
                             color: Kirigami.Theme.disabledTextColor
                             font: Kirigami.Theme.smallFont
                         }

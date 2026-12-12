@@ -65,6 +65,14 @@ PROJECT_BOT_ICON = next((p for p in (
     HERE / "icons" / "project-bot.svg",
     HERE.parent / "data" / "icons" / "project-bot.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "project-bot.svg")
+TOOL_ICON = next((p for p in (
+    HERE / "icons" / "tool-wrench.svg",
+    HERE.parent / "data" / "icons" / "tool-wrench.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "tool-wrench.svg")
+THINK_ICON = next((p for p in (
+    HERE / "icons" / "think-bulb.svg",
+    HERE.parent / "data" / "icons" / "think-bulb.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "think-bulb.svg")
 RETRY_ICON = next((p for p in (
     HERE / "icons" / "retry-anime.svg",
     HERE.parent / "data" / "icons" / "retry-anime.svg",
@@ -301,6 +309,8 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
     ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
+    ctx.setContextProperty("thinkIconPath", QUrl.fromLocalFile(str(THINK_ICON)))
+    ctx.setContextProperty("toolIconPath", QUrl.fromLocalFile(str(TOOL_ICON)))
 
 
 def _image_luma(img):
@@ -569,12 +579,22 @@ class MessagesModel(QAbstractListModel):
         self.items.append(item)
         self.endInsertRows()
 
+    def _roles_for(self, fields):
+        return [self.BASE + self.ROLES.index(k) for k in fields if k in self.ROLES]
+
     def update_last(self, **fields):
         if not self.items:
             return
-        self.items[-1].update(fields)
+        last = self.items[-1]
+        # Only notify roles whose value really changed. Re-emitting toolLog or
+        # segments on every stream tick rebuilt their Repeaters in QML, which
+        # reset tool rows (and their expanded state) while the reply streamed.
+        changed = {k: v for k, v in fields.items() if last.get(k) != v}
+        last.update(fields)
+        if not changed:
+            return
         idx = self.index(len(self.items) - 1, 0)
-        self.dataChanged.emit(idx, idx)
+        self.dataChanged.emit(idx, idx, self._roles_for(changed))
 
     def row_of(self, uid):
         for i, it in enumerate(self.items):
@@ -586,9 +606,10 @@ class MessagesModel(QAbstractListModel):
         i = self.row_of(uid)
         if i < 0:
             return False
+        # Cards and plans may be mutated in place by callers, so notify every given role.
         self.items[i].update(fields)
         idx = self.index(i, 0)
-        self.dataChanged.emit(idx, idx)
+        self.dataChanged.emit(idx, idx, self._roles_for(fields))
         return True
 
     @Slot(int)
@@ -833,7 +854,7 @@ class Backend(QObject):
     def restartAndApply(self):
         """Save ui_scale and relaunch this process so QT_SCALE_FACTOR takes effect."""
         self._save_settings()
-        test_flags = ("--test-qml", "--test-image", "--test-audio", "--test-dsp")
+        test_flags = ("--test-qml", "--test-thinking", "--test-image", "--test-audio", "--test-dsp")
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or any(a in sys.argv for a in test_flags):
             return
         exe = sys.executable
@@ -2819,6 +2840,124 @@ def run_qml_test(grab_dir=None):
 
 
 
+def run_thinking_test(grab_dir=None):
+    """Regression for AIG-16: Thinking stays collapsed by default, toggling it does
+    not reset tool rows, and stream updates keep the open state of both."""
+    import tempfile
+    global DATA, CHATS, SETTINGS
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if not os.environ.get("QT_QUICK_CONTROLS_STYLE"):
+        os.environ["QT_QUICK_CONTROLS_STYLE"] = "org.kde.desktop"
+    DATA = Path(tempfile.mkdtemp(prefix="ollama-kde-think-"))
+    CHATS, SETTINGS = DATA / "chats", DATA / "settings.json"
+    CHATS.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuickControls2 import QQuickStyle
+    from PySide6.QtCore import QMetaObject
+    apply_dark_theme()
+    app = QGuiApplication(sys.argv[:1])
+    apply_dark_theme(app)
+    QQuickStyle.setStyle(os.environ["QT_QUICK_CONTROLS_STYLE"])
+    engine = QQmlApplicationEngine()
+    msgs = MessagesModel(app)
+    backend = Backend(msgs, app)
+    backend._chats = []
+    bind_qml_context(engine, backend, msgs)
+    engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
+    fails = []
+    out = Path(grab_dir) if grab_dir else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+
+    # backend part: unchanged roles are not re-emitted
+    emitted = []
+    msgs.dataChanged.connect(lambda a, b, roles=[]: emitted.append(list(roles)))
+    msgs.reset([{"msgRole": "assistant", "msgText": "", "thinking": "a", "toolLog": [{"name": "list_dir"}],
+                 "segments": [], "streaming": True}])
+    msgs.update_last(thinking="ab", toolLog=[{"name": "list_dir"}])
+    tl_role = MessagesModel.BASE + MessagesModel.ROLES.index("toolLog")
+    if not emitted or tl_role in emitted[-1]:
+        fails.append("update_last re-emitted an unchanged toolLog role")
+
+    msgs.reset([
+        {"msgRole": "user", "msgText": "What is in the repo root?", "segments": [], "isNew": False, "kind": "text"},
+        {"msgRole": "assistant", "msgText": "", "thinking": "I will call list_dir on the project root.",
+         "segments": [], "streaming": True, "isNew": False, "modelName": "qwen3:8b", "uid": "t1",
+         "toolLog": [{"name": "list_dir", "summary": "", "result": "src/\ndata/\nREADME.md"}]},
+    ])
+    win = engine.rootObjects()[0] if engine.rootObjects() else None
+
+    def find(name):
+        res = []
+        def walk(it):
+            if it.objectName() == name and it.isVisible():
+                res.append(it)
+            for c in it.childItems():
+                walk(c)
+        walk(win.contentItem())
+        return res
+
+    def body_h():
+        b = find("thinkingBody")
+        return b[0].parentItem().height() if b else -1
+
+    def grab(name):
+        if out:
+            win.grabWindow().save(str(out / name))
+
+    def step1():
+        if body_h() > 1:
+            fails.append("Thinking is open by default while streaming")
+        grab("thinking-collapsed-default.png")
+        for h in find("thinkingHeader"):
+            QMetaObject.invokeMethod(h, "click")
+        for h in find("toolRowHeader"):
+            QMetaObject.invokeMethod(h, "click")
+        QTimer.singleShot(600, step2)
+
+    def step2():
+        if body_h() < 2:
+            fails.append("Thinking did not open on click")
+        grab("thinking-expanded.png")
+        # stream ticks
+        for i in range(5):
+            msgs.update_last(thinking=msgs.items[-1]["thinking"] + f" step {i}.")
+        backend._append_tool_log([{"name": "read_file", "summary": "README.md", "result": "# AiGUi"}])
+        QTimer.singleShot(400, step3)
+
+    def step3():
+        if body_h() < 2:
+            fails.append("Thinking closed itself after stream updates")
+        for h in find("thinkingHeader"):
+            QMetaObject.invokeMethod(h, "click")
+        QTimer.singleShot(600, step4)
+
+    def step4():
+        rows = find("toolRow")
+        icons = find("toolRowIcon")
+        if len(rows) != 2:
+            fails.append(f"expected 2 tool rows, got {len(rows)}")
+        if len(icons) != len(rows):
+            fails.append("tool row lost its icon")
+        if rows and not rows[0].property("expanded"):
+            fails.append("tool row lost its expanded state after toggling Thinking")
+        if body_h() > 1:
+            fails.append("Thinking did not collapse on second click")
+        grab("thinking-toggled-tools.png")
+        app.quit()
+
+    if win is None:
+        fails.append("QML did not load")
+    else:
+        QTimer.singleShot(1200, step1)
+        QTimer.singleShot(20000, app.quit)
+        app.exec()
+    for f in fails:
+        print("[test] FAIL:", f)
+    print("[test] thinking:", "ok" if not fails else "failed")
+    return 0 if not fails else 1
+
+
 def run_image_test(grab_dir=None, prompt=None):
     """Generate a real image through ComfyUI and optionally grab the QML card."""
     import tempfile
@@ -3136,6 +3275,8 @@ def main():
                                  execute="--execute" in sys.argv))
     if "--test-dsp" in sys.argv:
         sys.exit(run_dsp_test())
+    if "--test-thinking" in sys.argv:
+        sys.exit(run_thinking_test(_arg("--grab")))
     if "--test-qml" in sys.argv:
         sys.exit(run_qml_test(_arg("--grab")))
     if "--test-image" in sys.argv:
