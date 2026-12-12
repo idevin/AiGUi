@@ -94,6 +94,12 @@ COPY_MENU_ICON = next((p for p in (
     HERE / "icons" / "menu-copy.svg",
     HERE.parent / "data" / "icons" / "menu-copy.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "menu-copy.svg")
+def _icon(name):
+    return next((p for p in (HERE / "icons" / name, HERE.parent / "data" / "icons" / name) if p.exists()),
+                HERE.parent / "data" / "icons" / name)
+
+
+MODEL_ICONS = {k: _icon(f"model-{k}.svg") for k in ("chip", "check", "info", "unload", "pull", "settings")}
 PROJECT_TINTS = ("#3ce7f0", "#ff6eb6", "#b388ff", "#7dffb3", "#ffd166", "#7ab8ff")
 MAX_PROJECT_STEPS = 6
 MAX_APP_STEPS = 14  # desktop tasks often need one call per click
@@ -335,6 +341,8 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("copyMenuIconPath", QUrl.fromLocalFile(str(COPY_MENU_ICON)))
     ctx.setContextProperty("thinkIconPath", QUrl.fromLocalFile(str(THINK_ICON)))
     ctx.setContextProperty("toolIconPath", QUrl.fromLocalFile(str(TOOL_ICON)))
+    for k, v in MODEL_ICONS.items():
+        ctx.setContextProperty(f"model{k.capitalize()}IconPath", QUrl.fromLocalFile(str(v)))
 
 
 def _image_luma(img):
@@ -725,6 +733,10 @@ class Backend(QObject):
         self._speed_hist = []
         self._ps = {}
         self._show_cache = {}
+        self._loaded_models = []
+        self._pull_state = {"active": False, "model": "", "status": "", "progress": 0.0}
+        self._pull_reply = None
+        self._pull_buf = b""
         self._show_pending = set()
         self._gpu = {}
         self._gpu_proc = None
@@ -1089,6 +1101,8 @@ class Backend(QObject):
             "quant": m.get("quant", ""),
             "params": m.get("params", ""),
             "family": m.get("family", ""),
+            "contextLength": int(m.get("contextLength", 0) or 0),
+            "capabilities": list(m.get("capabilities", []) or []),
             "diskBytes": int(m.get("size", 0) or 0),
             "loaded": bool(ps),
             "ctxUsed": used,
@@ -1136,9 +1150,13 @@ class Backend(QObject):
                     if r.error() == QNetworkReply.NetworkError.NoError:
                         d = json.loads(bytes(r.readAll()).decode())
                         det = d.get("details") or {}
+                        mi = d.get("model_info") or {}
+                        ctx_len = next((v for k, v in mi.items() if k.endswith(".context_length") and isinstance(v, int)), 0)
                         self._show_cache[model] = {"quant": det.get("quantization_level", ""),
                                                    "params": det.get("parameter_size", ""),
-                                                   "family": det.get("family", "")}
+                                                   "family": det.get("family", ""),
+                                                   "contextLength": ctx_len,
+                                                   "capabilities": list(d.get("capabilities") or [])}
                         self._fill_model_size(model)
                         self.infoChanged.emit()
                 except Exception:
@@ -2322,6 +2340,158 @@ class Backend(QObject):
         if not self._chat:
             return {}
         return _chat_project(self._chat)
+
+    # ---- model menu (header model icon) ----
+    loadedModelsChanged = Signal()
+    pullStateChanged = Signal()
+
+    def _get_loaded(self): return list(self._loaded_models)
+    loadedModels = Property("QVariantList", _get_loaded, notify=loadedModelsChanged)
+
+    def _get_pull(self): return dict(self._pull_state)
+    pullState = Property("QVariantMap", _get_pull, notify=pullStateChanged)
+
+    def _set_pull(self, **kw):
+        self._pull_state.update(kw)
+        self.pullStateChanged.emit()
+
+    @Slot()
+    def refreshModelMenu(self):
+        """Refresh the installed model list, which models are in memory, and the current model's details."""
+        self.refreshModels()
+
+        def ps_done(r):
+            names = []
+            try:
+                if r.error() == QNetworkReply.NetworkError.NoError:
+                    for e in json.loads(bytes(r.readAll()).decode()).get("models", []):
+                        n = e.get("name") or e.get("model")
+                        if n:
+                            names.append(n)
+            except Exception:
+                pass
+            if names != self._loaded_models:
+                self._loaded_models = names
+                self.loadedModelsChanged.emit()
+        self._get("/api/ps", ps_done, 2500)
+        model = self._current_model
+        if model:
+            # Always re-fetch so context length / capabilities are present even for cached entries.
+            req = QNetworkRequest(QUrl(OLLAMA + "/api/show"))
+            req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+            req.setTransferTimeout(4000)
+            rr = self.nam.post(req, QByteArray(json.dumps({"model": model}).encode()))
+
+            def show_done(r=rr, model=model):
+                try:
+                    if r.error() == QNetworkReply.NetworkError.NoError:
+                        d = json.loads(bytes(r.readAll()).decode())
+                        det = d.get("details") or {}
+                        mi = d.get("model_info") or {}
+                        ctx_len = next((v for k, v in mi.items() if k.endswith(".context_length") and isinstance(v, int)), 0)
+                        e = self._show_cache.setdefault(model, {})
+                        e.update({"quant": det.get("quantization_level", ""), "params": det.get("parameter_size", ""),
+                                  "family": det.get("family", ""), "contextLength": ctx_len,
+                                  "capabilities": list(d.get("capabilities") or [])})
+                        self._fill_model_size(model)
+                        self.infoChanged.emit()
+                except Exception:
+                    pass
+                r.deleteLater()
+            rr.finished.connect(show_done)
+
+    @Slot()
+    def unloadCurrentModel(self):
+        model = self._current_model
+        if not model or model not in self._loaded_models:
+            return
+        req = QNetworkRequest(QUrl(OLLAMA + "/api/generate"))
+        req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+        req.setTransferTimeout(15000)
+        rr = self.nam.post(req, QByteArray(json.dumps({"model": model, "keep_alive": 0}).encode()))
+
+        def done(r=rr, model=model):
+            if r.error() == QNetworkReply.NetworkError.NoError:
+                self.noticeOccurred.emit(f"Unloaded {model} from memory.")
+            else:
+                self.errorOccurred.emit(f"Could not unload {model}.")
+            r.deleteLater()
+            QTimer.singleShot(400, self.refreshModelMenu)
+        rr.finished.connect(done)
+
+    @Slot(str)
+    def pullModel(self, name):
+        name = (name or "").strip()
+        if not name or self._pull_state.get("active"):
+            return
+        if ":" not in name:
+            name += ":latest"
+        req = QNetworkRequest(QUrl(OLLAMA + "/api/pull"))
+        req.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+        r = self.nam.post(req, QByteArray(json.dumps({"model": name, "stream": True}).encode()))
+        self._pull_reply = r
+        self._pull_buf = b""
+        self._pull_state = {"active": True, "model": name, "status": "starting…", "progress": 0.0, "error": "", "done": False}
+        self.pullStateChanged.emit()
+
+        def parse(chunk):
+            for line in chunk.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line.decode())
+                except Exception:
+                    continue
+                if d.get("error"):
+                    self._set_pull(error=str(d["error"]), status=str(d["error"]))
+                    continue
+                kw = {"status": str(d.get("status", ""))}
+                tot, comp = d.get("total") or 0, d.get("completed") or 0
+                if tot:
+                    kw["progress"] = max(0.0, min(1.0, comp / tot))
+                self._set_pull(**kw)
+
+        def ready(r=r):
+            try:
+                self._pull_buf += bytes(r.readAll())
+            except RuntimeError:
+                return
+            *lines, self._pull_buf = self._pull_buf.split(b"\n")
+            parse(b"\n".join(lines))
+
+        def finished(r=r, name=name):
+            ready(r)
+            parse(self._pull_buf)
+            err = self._pull_state.get("error", "")
+            cancelled = r.error() == QNetworkReply.NetworkError.OperationCanceledError
+            if cancelled:
+                self._set_pull(active=False, status="cancelled", done=False)
+            elif err or r.error() != QNetworkReply.NetworkError.NoError or self._pull_state.get("status") != "success":
+                self._set_pull(active=False, done=False, error=err or r.errorString(), status=err or r.errorString())
+            else:
+                self._set_pull(active=False, done=True, status="success", progress=1.0)
+                self.noticeOccurred.emit(f"Pulled {name}.")
+                self.refreshModelMenu()
+            self._pull_reply = None
+            r.deleteLater()
+        r.readyRead.connect(ready)
+        r.finished.connect(finished)
+
+    @Slot()
+    def cancelPull(self):
+        r = self._pull_reply
+        if r is not None:
+            try:
+                r.abort()
+            except RuntimeError:
+                pass
+
+    @Slot()
+    def resetPullState(self):
+        if not self._pull_state.get("active"):
+            self._pull_state = {"active": False, "model": "", "status": "", "progress": 0.0, "error": "", "done": False}
+            self.pullStateChanged.emit()
 
     def _get_index(self, root):
         key = str(Path(root).resolve())

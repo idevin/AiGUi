@@ -66,6 +66,7 @@ Kirigami.ApplicationWindow {
                 infoOpen: backend.infoPanelOpen
                 onToggleSidebar: root.sidebarOpen = !root.sidebarOpen
                 onToggleInfo: backend.infoPanelOpen = !backend.infoPanelOpen
+                onSettingsRequested: sidebar.openSettings()
             }
             InfoColumn {
                 objectName: "infoColumn"

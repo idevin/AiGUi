@@ -15,6 +15,7 @@ Item {
     property bool infoOpen: true
     signal toggleSidebar()
     signal toggleInfo()
+    signal settingsRequested()
     readonly property string chatTitle: {
         const cs = backend.chats || []
         for (let i = 0; i < cs.length; ++i)
@@ -112,17 +113,15 @@ Item {
                     Layout.maximumWidth: 420
                 }
                 Item { Layout.fillWidth: true }
-                Item {
-                    visible: (backend.currentModel || "").length > 0
-                    implicitWidth: pillLbl.implicitWidth + 30
-                    implicitHeight: 30
-                    Panel { kind: "pill"; anchors.fill: parent }
-                    QQC2.Label {
-                        id: pillLbl
-                        anchors.centerIn: parent
-                        text: (backend.currentModel || "") + "  ·  local"
-                        font: Theme.smallFont
-                    }
+                AnimeIconButton {
+                    id: modelBtn
+                    objectName: "modelMenuButton"
+                    visible: (backend.currentModel || "").length > 0 || backend.models.length > 0
+                    iconSource: (typeof modelChipIconPath !== "undefined") ? modelChipIconPath : ""
+                    glyphScale: 0.66
+                    previewState: modelMenu.opened ? 1 : 0
+                    text: (backend.currentModel || qsTr("Model")) + "  ·  local"
+                    onClicked: modelMenu.opened ? modelMenu.close() : modelMenu.popup(modelBtn, modelBtn.width - modelMenu.width, modelBtn.height + 6)
                 }
                 QQC2.ToolButton {
                     objectName: "infoToggle"
@@ -445,4 +444,11 @@ Item {
     Shortcut { sequence: "Ctrl+O"; onActivated: attachMenu.open() }
     Shortcut { sequence: "Ctrl+N"; onActivated: view.switchTo("") }
     Shortcut { sequence: "Escape"; enabled: backend.busy; onActivated: backend.stop() }
+    ModelMenu {
+        id: modelMenu
+        onInfoRequested: modelDialog.openInfo()
+        onPullRequested: modelDialog.openPull()
+        onSettingsRequested: view.settingsRequested()
+    }
+    ModelDialog { id: modelDialog }
 }
