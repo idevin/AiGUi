@@ -13,6 +13,10 @@ Rectangle {
 
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
+    // Red accent instead of the desktop scheme's blue focus/highlight.
+    Kirigami.Theme.highlightColor: Theme.accent
+    Kirigami.Theme.focusColor: Theme.accent
+    Kirigami.Theme.hoverColor: Theme.accentHover
     color: Kirigami.Theme.backgroundColor
     clip: true
 

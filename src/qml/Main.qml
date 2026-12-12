@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import AiGUi 1.0
 
 Kirigami.ApplicationWindow {
     id: root
@@ -13,6 +14,10 @@ Kirigami.ApplicationWindow {
     // The app is dark-only; this pins the window background to the (forced dark) theme.
     Kirigami.Theme.colorSet: Kirigami.Theme.Window
     Kirigami.Theme.inherit: false
+    // Red accent instead of the desktop scheme's blue focus/highlight.
+    Kirigami.Theme.highlightColor: Theme.accent
+    Kirigami.Theme.focusColor: Theme.accent
+    Kirigami.Theme.hoverColor: Theme.accentHover
     color: Kirigami.Theme.backgroundColor
 
     property bool sidebarOpen: width > Kirigami.Units.gridUnit * 40

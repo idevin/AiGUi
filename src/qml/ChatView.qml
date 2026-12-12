@@ -180,151 +180,43 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: inputRow.implicitHeight + Theme.modalPadding
+            implicitHeight: inputFrame.implicitHeight + Theme.sectionSpacing * 2
             Kirigami.Theme.colorSet: Kirigami.Theme.Window
             Kirigami.Theme.inherit: false
+            // Red accent instead of the desktop scheme's blue focus/highlight.
+            Kirigami.Theme.highlightColor: Theme.accent
+            Kirigami.Theme.focusColor: Theme.accent
+            Kirigami.Theme.hoverColor: Theme.accentHover
             color: Kirigami.Theme.backgroundColor
 
-            RowLayout {
-                id: inputRow
+            Rectangle {
+                id: inputFrame
+                objectName: "inputFrame"
                 anchors.fill: parent
                 anchors.margins: Theme.sectionSpacing
-                spacing: Theme.sectionSpacing
+                radius: Kirigami.Units.largeSpacing
+                color: Qt.rgba(1, 1, 1, 0.03)
+                border.width: input.activeFocus ? 2 : 1
+                border.color: input.activeFocus ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
+                Behavior on border.color { ColorAnimation { duration: 140 } }
+                implicitHeight: inputRow.implicitHeight + 2
 
-                QQC2.ToolButton {
-                    id: attachBtn
-                    objectName: "attachButton"
-                    Layout.alignment: Qt.AlignBottom
-                    icon.name: "mail-attachment"
-                    display: QQC2.AbstractButton.IconOnly
-                    text: qsTr("Attach file or folder")
-                    QQC2.ToolTip.visible: hovered && !attachMenu.visible
-                    QQC2.ToolTip.text: qsTr("Attach a file or a folder (Ctrl+O)")
-                    onClicked: attachMenu.visible ? attachMenu.close() : attachMenu.open()
+                ColumnLayout {
+                    id: inputRow
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    spacing: 0
 
-                    QQC2.Popup {
-                        id: attachMenu
-                        objectName: "attachMenu"
-                        // previewState: 1 = force open (tests), 0 = normal.
-                        property int previewState: 0
-                        onPreviewStateChanged: {
-                            if (previewState === 1) open()
-                            else if (previewState < 0) close()
-                        }
-                        parent: QQC2.Overlay.overlay
-                        modal: false
-                        focus: true
-                        padding: 6
-                        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
-                        width: Kirigami.Units.gridUnit * 11
-                        implicitHeight: menuCol.implicitHeight + padding * 2
-                        function placeAboveButton() {
-                            const overlay = QQC2.Overlay.overlay
-                            if (!overlay)
-                                return
-                            const pt = attachBtn.mapToItem(overlay, 0, 0)
-                            x = Math.max(Kirigami.Units.smallSpacing,
-                                         Math.min(pt.x, overlay.width - width - Kirigami.Units.smallSpacing))
-                            y = pt.y - height - Kirigami.Units.smallSpacing
-                        }
-                        onAboutToShow: placeAboveButton()
-                        onOpened: placeAboveButton()
-                        background: Rectangle {
-                            color: "#1e1e1e"
-                            border.color: Qt.rgba(1, 1, 1, 0.14)
-                            border.width: 1
-                            radius: Kirigami.Units.largeSpacing
-                        }
-                        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
-                        exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
-
-                        component AttachMenuItem: QQC2.ItemDelegate {
-                            id: mi
-                            property url iconSource
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.inputHeight
-                            leftPadding: 12
-                            rightPadding: 12
-                            hoverEnabled: true
-                            background: Rectangle {
-                                radius: Kirigami.Units.largeSpacing / 1.5
-                                color: mi.down ? Qt.rgba(1, 1, 1, 0.14)
-                                     : mi.hovered ? Theme.accentSoft
-                                     : "transparent"
-                                border.width: mi.hovered ? 1 : 0
-                                border.color: Qt.rgba(1, 1, 1, 0.10)
-                                Behavior on color { ColorAnimation { duration: 140 } }
-                            }
-                            contentItem: RowLayout {
-                                spacing: 12
-                                Image {
-                                    Layout.preferredWidth: 24
-                                    Layout.preferredHeight: 24
-                                    source: mi.iconSource
-                                    sourceSize.width: 48
-                                    sourceSize.height: 48
-                                    fillMode: Image.PreserveAspectFit
-                                    smooth: true
-                                    scale: mi.hovered ? 1.1 : 1
-                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
-                                }
-                                QQC2.Label {
-                                    text: mi.text
-                                    Layout.fillWidth: true
-                                    color: "#f1f3f8"
-                                    elide: Text.ElideRight
-                                }
-                            }
-                        }
-
-                        contentItem: ColumnLayout {
-                            id: menuCol
-                            spacing: 2
-                            AttachMenuItem {
-                                objectName: "attachFileItem"
-                                text: qsTr("File")
-                                iconSource: (typeof attachFileIconPath !== "undefined") ? attachFileIconPath : ""
-                                onClicked: { attachMenu.close(); fileDialog.open() }
-                            }
-                            AttachMenuItem {
-                                objectName: "attachFolderItem"
-                                text: qsTr("Folder")
-                                iconSource: (typeof attachFolderIconPath !== "undefined") ? attachFolderIconPath : ""
-                                onClicked: { attachMenu.close(); folderDialog.open() }
-                            }
-                        }
-                    }
-                }
-                QQC2.ToolButton {
-                    Layout.alignment: Qt.AlignBottom
-                    icon.name: "folder-image"
-                    display: QQC2.AbstractButton.IconOnly
-                    text: qsTr("Generate image")
-                    enabled: !backend.busy && input.text.trim().length > 0
-                    QQC2.ToolTip.visible: hovered
-                    QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
-                                                            : qsTr("ComfyUI is offline — start the comfyui service")
-                    onClicked: {
-                        const t = input.text.trim()
-                        if (t.length === 0 || backend.busy)
-                            return
-                        view.stick = true
-                        backend.generateImage(t)
-                        input.text = ""
-                    }
-                }
-                Item {
-                    id: inputBox
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(Math.max(input.implicitHeight, Theme.chatAreaMinHeight), Kirigami.Units.gridUnit * 9)
                     QQC2.ScrollView {
-                        anchors.fill: parent
+                        id: inputBox
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(Math.max(input.implicitHeight, Theme.chatAreaMinHeight * 0.7), Kirigami.Units.gridUnit * 8)
                         AppTextArea {
                             id: input
                             objectName: "chatInput"
                             placeholderText: qsTr("Type a message…  (Enter to send, Shift+Enter for a new line)")
                             focus: true
-                            rightPadding: Theme.inputPaddingH + sendBtn.width + Kirigami.Units.smallSpacing
+                            background: null
                             Keys.onPressed: (event) => {
                                 if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
                                     view.sendInput()
@@ -333,23 +225,155 @@ Item {
                             }
                         }
                     }
-                    AnimeIconButton {
-                        id: sendBtn
-                        objectName: "sendButton"
-                        anchors.right: parent.right
-                        anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        readonly property bool showSend: !backend.busy || input.text.trim().length > 0
-                        text: showSend ? qsTr("Send") : qsTr("Stop")
-                        iconSource: showSend
-                            ? ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
-                            : ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
-                        hoverRotation: showSend ? 28 : 0
-                        glyphScale: 0.70
-                        enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
-                        opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
-                        Behavior on opacity { NumberAnimation { duration: 160 } }
-                        onClicked: (backend.busy && input.text.trim().length === 0) ? backend.stop() : view.sendInput()
+
+                    // Bottom toolbar inside the box: attach + image on the left, Send/Stop on the right.
+                    RowLayout {
+                        id: inputTools
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        Layout.bottomMargin: 4
+                        spacing: 2
+                        QQC2.ToolButton {
+                            id: attachBtn
+                            objectName: "attachButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            icon.name: "mail-attachment"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: qsTr("Attach file or folder")
+                            QQC2.ToolTip.visible: hovered && !attachMenu.visible
+                            QQC2.ToolTip.text: qsTr("Attach a file or a folder (Ctrl+O)")
+                            onClicked: attachMenu.visible ? attachMenu.close() : attachMenu.open()
+
+                            QQC2.Popup {
+                                id: attachMenu
+                                objectName: "attachMenu"
+                                // previewState: 1 = force open (tests), 0 = normal.
+                                property int previewState: 0
+                                onPreviewStateChanged: {
+                                    if (previewState === 1) open()
+                                    else if (previewState < 0) close()
+                                }
+                                parent: QQC2.Overlay.overlay
+                                modal: false
+                                focus: true
+                                padding: 6
+                                closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+                                width: Kirigami.Units.gridUnit * 11
+                                implicitHeight: menuCol.implicitHeight + padding * 2
+                                function placeAboveButton() {
+                                    const overlay = QQC2.Overlay.overlay
+                                    if (!overlay)
+                                        return
+                                    const pt = attachBtn.mapToItem(overlay, 0, 0)
+                                    x = Math.max(Kirigami.Units.smallSpacing,
+                                                 Math.min(pt.x, overlay.width - width - Kirigami.Units.smallSpacing))
+                                    y = pt.y - height - Kirigami.Units.smallSpacing
+                                }
+                                onAboutToShow: placeAboveButton()
+                                onOpened: placeAboveButton()
+                                background: Rectangle {
+                                    color: "#1e1e1e"
+                                    border.color: Qt.rgba(1, 1, 1, 0.14)
+                                    border.width: 1
+                                    radius: Kirigami.Units.largeSpacing
+                                }
+                                enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
+                                exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+
+                                component AttachMenuItem: QQC2.ItemDelegate {
+                                    id: mi
+                                    property url iconSource
+                                    Layout.fillWidth: true
+                                    implicitHeight: Theme.inputHeight
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    hoverEnabled: true
+                                    background: Rectangle {
+                                        radius: Kirigami.Units.largeSpacing / 1.5
+                                        color: mi.down ? Qt.rgba(1, 1, 1, 0.14)
+                                             : mi.hovered ? Theme.accentSoft
+                                             : "transparent"
+                                        border.width: mi.hovered ? 1 : 0
+                                        border.color: Qt.rgba(1, 1, 1, 0.10)
+                                        Behavior on color { ColorAnimation { duration: 140 } }
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: 12
+                                        Image {
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            source: mi.iconSource
+                                            sourceSize.width: 48
+                                            sourceSize.height: 48
+                                            fillMode: Image.PreserveAspectFit
+                                            smooth: true
+                                            scale: mi.hovered ? 1.1 : 1
+                                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+                                        }
+                                        QQC2.Label {
+                                            text: mi.text
+                                            Layout.fillWidth: true
+                                            color: "#f1f3f8"
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                contentItem: ColumnLayout {
+                                    id: menuCol
+                                    spacing: 2
+                                    AttachMenuItem {
+                                        objectName: "attachFileItem"
+                                        text: qsTr("File")
+                                        iconSource: (typeof attachFileIconPath !== "undefined") ? attachFileIconPath : ""
+                                        onClicked: { attachMenu.close(); fileDialog.open() }
+                                    }
+                                    AttachMenuItem {
+                                        objectName: "attachFolderItem"
+                                        text: qsTr("Folder")
+                                        iconSource: (typeof attachFolderIconPath !== "undefined") ? attachFolderIconPath : ""
+                                        onClicked: { attachMenu.close(); folderDialog.open() }
+                                    }
+                                }
+                            }
+                        }
+                        QQC2.ToolButton {
+                            objectName: "imageButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            icon.name: "folder-image"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: qsTr("Generate image")
+                            enabled: !backend.busy && input.text.trim().length > 0
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
+                                                                    : qsTr("ComfyUI is offline — start the comfyui service")
+                            onClicked: {
+                                const t = input.text.trim()
+                                if (t.length === 0 || backend.busy)
+                                    return
+                                view.stick = true
+                                backend.generateImage(t)
+                                input.text = ""
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        AnimeIconButton {
+                            id: sendBtn
+                            objectName: "sendButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            readonly property bool showSend: !backend.busy || input.text.trim().length > 0
+                            text: showSend ? qsTr("Send") : qsTr("Stop")
+                            iconSource: showSend
+                                ? ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
+                                : ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
+                            hoverRotation: showSend ? 28 : 0
+                            glyphScale: 0.70
+                            enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
+                            opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            onClicked: (backend.busy && input.text.trim().length === 0) ? backend.stop() : view.sendInput()
+                        }
                     }
                 }
             }
