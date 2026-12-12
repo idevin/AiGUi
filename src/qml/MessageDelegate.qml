@@ -381,9 +381,86 @@ Item {
                                 }
                                 Item { Layout.fillWidth: true; visible: !(toolLine.modelData.summary || "").length }
                                 QQC2.Label {
+                                    objectName: "toolRowState"
+                                    readonly property string st: toolLine.modelData.state || ""
+                                    visible: st === "running" || st === "denied" || st === "error" || st === "pending"
+                                    text: st === "running" ? qsTr("running…")
+                                        : st === "denied" ? qsTr("denied")
+                                        : st === "error" ? qsTr("failed")
+                                        : st === "pending" ? qsTr("needs approval") : ""
+                                    color: (st === "denied" || st === "error") ? "#ff6b73"
+                                         : st === "pending" ? "#f07178" : Kirigami.Theme.disabledTextColor
+                                    font: Kirigami.Theme.smallFont
+                                }
+                                QQC2.Label {
                                     text: toolLine.expanded ? "▾" : "▸"
                                     opacity: 0.6
                                     font: Kirigami.Theme.smallFont
+                                }
+                            }
+                        }
+                        // Allow / Deny card for a mutating desktop action.
+                        Rectangle {
+                            objectName: "approvalCard"
+                            visible: (toolLine.modelData.state || "") === "pending"
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Kirigami.Units.largeSpacing
+                            implicitHeight: approvalCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+                            radius: 8
+                            color: Qt.rgba(0.776, 0.180, 0.227, 0.10)
+                            border.width: 1
+                            border.color: Qt.rgba(0.776, 0.180, 0.227, 0.55)
+                            ColumnLayout {
+                                id: approvalCol
+                                anchors.fill: parent
+                                anchors.margins: Kirigami.Units.largeSpacing
+                                spacing: Kirigami.Units.smallSpacing
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    text: toolLine.modelData.desc || toolLine.modelData.name || ""
+                                    wrapMode: Text.Wrap
+                                    font.bold: true
+                                }
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("The model wants to do this on your computer.")
+                                    wrapMode: Text.Wrap
+                                    opacity: 0.65
+                                    font: Kirigami.Theme.smallFont
+                                }
+                                RowLayout {
+                                    spacing: Kirigami.Units.smallSpacing
+                                    QQC2.Button {
+                                        id: allowBtn
+                                        objectName: "approveAllow"
+                                        text: qsTr("Allow")
+                                        hoverEnabled: true
+                                        background: Rectangle {
+                                            implicitWidth: 76
+                                            implicitHeight: 28
+                                            radius: 6
+                                            color: allowBtn.down ? Qt.darker(Theme.accent, 1.2)
+                                                 : allowBtn.hovered ? Theme.accentHover : Theme.accent
+                                        }
+                                        contentItem: QQC2.Label {
+                                            text: allowBtn.text
+                                            color: "#ffffff"
+                                            font.bold: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        onClicked: backend.approveTool(toolLine.index, "allow")
+                                    }
+                                    QQC2.Button {
+                                        objectName: "approveChat"
+                                        text: qsTr("Allow for this chat")
+                                        onClicked: backend.approveTool(toolLine.index, "chat")
+                                    }
+                                    QQC2.Button {
+                                        objectName: "approveDeny"
+                                        text: qsTr("Deny")
+                                        onClicked: backend.approveTool(toolLine.index, "deny")
+                                    }
                                 }
                             }
                         }

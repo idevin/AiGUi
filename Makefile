@@ -15,7 +15,7 @@ all:
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py $(DESTDIR)$(APPDIR)/
+	install -m 0644 src/app.py src/app_control.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py $(DESTDIR)$(APPDIR)/
 	install -d $(DESTDIR)$(APPDIR)/vendor
 	cp -a vendor/. $(DESTDIR)$(APPDIR)/vendor/
 	install -d $(DESTDIR)$(APPDIR)/i18n

@@ -5,8 +5,8 @@ Priority: optional
 Architecture: all
 Maintainer: Ilya <ppp0.at@gmail.com>
 Installed-Size: @SIZE@
-Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, python3-numpy, python3-scipy, ffmpeg, libqt6svg6, qml6-module-qtquick-dialogs
-Recommends: qml6-module-org-kde-desktop, plasma-integration, python3-librosa
+Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtnetwork, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtquickcontrols2, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, python3-numpy, python3-scipy, ffmpeg, libqt6svg6, qml6-module-qtquick-dialogs, python3-gi, gir1.2-atspi-2.0
+Recommends: qml6-module-org-kde-desktop, plasma-integration, python3-librosa, wmctrl, xdotool, libnotify-bin, imagemagick, wireplumber | pulseaudio-utils, xdg-utils, libglib2.0-bin, qdbus-qt6
 Suggests: ollama, whisper.cpp-tools
 Homepage: https://github.com/idevin/AiGUi
 Description: native KDE chat client for a local Ollama server

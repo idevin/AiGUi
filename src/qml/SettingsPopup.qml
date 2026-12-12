@@ -111,6 +111,31 @@ QQC2.Popup {
                                                     : qsTr("Speech recognition needs whisper.cpp and a ggml model")
         }
 
+        QQC2.Switch {
+            objectName: "appControlSwitch"
+            text: qsTr("App control")
+            checked: backend.appControlEnabled
+            onToggled: backend.appControlEnabled = checked
+            QQC2.ToolTip.visible: hovered
+            QQC2.ToolTip.text: qsTr("Let the model control desktop apps. Every change asks you to Allow or Deny first.")
+        }
+        ColumnLayout {
+            objectName: "appControlTools"
+            visible: backend.appControlEnabled
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            spacing: 2
+            QQC2.Label { text: qsTr("App control tools"); opacity: 0.7; font: Kirigami.Theme.smallFont }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.55
+                font: Kirigami.Theme.smallFont
+                text: qsTr("Without asking: list_windows, ui_tree, screen_look, volume and media status, clipboard read.") + "\n"
+                    + qsTr("Ask first: focus/close/minimize window, launch_app, media_control, volume, notify, open_path, open_url, dbus_call, ui_click, ui_set_text, x_click, x_type, x_key.")
+            }
+        }
+
         ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Label { text: qsTr("Interface scaling"); opacity: 0.7; font: Kirigami.Theme.smallFont }

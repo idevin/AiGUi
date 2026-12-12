@@ -36,6 +36,26 @@ Speech transcription is optional: install `whisper.cpp-tools` and put a ggml mod
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)), or point
 `OLLAMA_KDE_WHISPER_MODEL` at a model file. Then enable the **Speech** switch.
 
+## App control (X11)
+
+With **Settings → App control** on (the default), the model can work with your
+desktop apps when you ask it to, for example "open Dolphin in ~/Downloads",
+"pause the music", "set volume to 30%" or "what windows are open?".
+
+Tools, in order of preference: D-Bus (MPRIS media keys, KWin, Dolphin, Konsole,
+Klipper, Plasma), then AT-SPI accessibility (`ui_tree`, `ui_click`, `ui_set_text`),
+then a vision fallback (`screen_look` with `qwen2.5vl:7b`, plus xdotool click/type/key).
+It also has `list_windows`, `focus_window`, `close_window`, `minimize`, `launch_app`
+(.desktop files), `volume` (wpctl/pactl), `notify`, `open_path` and `open_url`.
+
+Read-only tools (listing windows, reading the UI tree, looking at the screen,
+reading volume or media status) run right away. Every action that changes something
+shows an inline card with **Allow**, **Allow for this chat** and **Deny**, and only
+runs after you allow it. Deny is reported back to the model as an error.
+
+Needs an X11 session (Wayland is not supported yet). Helpers: `wmctrl`, `xdotool`,
+`wpctl` or `pactl`, `notify-send`, ImageMagick `import`, `gir1.2-atspi-2.0`.
+
 ## Processing plans
 
 The model can propose a processing chain (normalize, loudness, EQ, compressor, fades, export, …)

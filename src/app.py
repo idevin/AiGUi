@@ -22,6 +22,7 @@ import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
+import app_control as actl  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -79,6 +80,7 @@ RETRY_ICON = next((p for p in (
 ) if p.exists()), HERE.parent / "data" / "icons" / "retry-anime.svg")
 PROJECT_TINTS = ("#3ce7f0", "#ff6eb6", "#b388ff", "#7dffb3", "#ffd166", "#7ab8ff")
 MAX_PROJECT_STEPS = 6
+MAX_APP_STEPS = 14  # desktop tasks often need one call per click
 VERSION = "0.2.0"
 UI_SCALE_PRESETS = (0.75, 0.90, 1.0, 1.10, 1.25, 1.50, 1.75, 2.0)
 _APPLIED_UI_SCALE = 1.0
@@ -239,6 +241,8 @@ def apply_dark_theme(app=None):
     Must be called before constructing QGuiApplication so the platform theme is not the
     KDE plugin (which would inject a light KColorScheme into Kirigami).
     """
+    # Remember what the desktop had, so apps launched by app control do not inherit our overrides.
+    os.environ.setdefault("AIGUI_ORIG_QPA_PLATFORMTHEME", os.environ.get("QT_QPA_PLATFORMTHEME", "") or "-")
     os.environ["QT_QUICK_CONTROLS_MATERIAL_THEME"] = "Dark"
     os.environ["QT_QUICK_CONTROLS_UNIVERSAL_THEME"] = "Dark"
     # Stop auto-detection of the KDE platform theme (XDG_CURRENT_DESKTOP=KDE, etc.).
@@ -623,6 +627,8 @@ class Backend(QObject):
     currentModelChanged = Signal()
     statusChanged = Signal()
     busyChanged = Signal()
+    appControlChanged = Signal()
+    _appToolDone = Signal(int, bool, str)
     previewUserMenuChanged = Signal()
     waitingChanged = Signal()
     thinkEnabledChanged = Signal()
@@ -644,6 +650,7 @@ class Backend(QObject):
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
         self.msgs = msgs
+        self._appToolDone.connect(self._on_app_tool_done)
         self.nam = QNetworkAccessManager(self)
         self._models, self._current_model = [], ""
         self._status, self._version = "checking", ""
@@ -653,6 +660,11 @@ class Backend(QObject):
         self._reply, self._aborted = None, False
         self._restart_silent = False
         self._preview_user_menu = False
+        self._app_control = True
+        self._app_tools_on = False
+        self._thinking_prefix = ""
+        self._pending = None
+        self._pending_token = 0
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._body, self._t0 = None, 0.0
         self._tool_calls = []
@@ -744,6 +756,14 @@ class Backend(QObject):
             self.transcribeChanged.emit()
             self._save_settings()
     transcribeEnabled = Property(bool, _get_tr, _set_tr, notify=transcribeChanged)
+
+    def _get_ac(self): return self._app_control
+    def _set_ac(self, v):
+        if bool(v) != self._app_control:
+            self._app_control = bool(v)
+            self.appControlChanged.emit()
+            self._save_settings()
+    appControlEnabled = Property(bool, _get_ac, _set_ac, notify=appControlChanged)
 
     def _get_wr(self): return bool(aa.whisper_status()["ready"])
     whisperReady = Property(bool, _get_wr, notify=transcribeChanged)
@@ -1017,6 +1037,7 @@ class Backend(QObject):
             self._current_model = s.get("model", "")
             self._think = bool(s.get("think", True))
             self._transcribe = bool(s.get("transcribe", False))
+            self._app_control = bool(s.get("app_control", True))
             if "ui_scale" in s:
                 self._ui_scale = snap_ui_scale(s.get("ui_scale"))
             if s.get("image_model") in ig.MODELS:
@@ -1035,6 +1056,7 @@ class Backend(QObject):
             DATA.mkdir(parents=True, exist_ok=True)
             SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think,
                                                "transcribe": self._transcribe,
+                                               "app_control": self._app_control,
                                                "ui_scale": self._ui_scale,
                                                "image_model": self._image_model,
                                                "image_size": self._image_size,
@@ -1155,36 +1177,7 @@ class Backend(QObject):
             self.currentChatIdChanged.emit()
         self._ensure_chat()
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
-        history, has_audio = self._history()
-        use_tools = has_audio or bool(TOOL_HINT.search(text))
-        system = SYSTEM_AUDIO if has_audio else ""
-        if use_tools:
-            system = (system + "\n\n" + SYSTEM_TOOLS).strip()
-        proj = self._project_for_chat()
-        project_tools = False
-        if proj.get("path") and os.path.isdir(proj["path"]):
-            system = (system + "\n\n" + self._project_system(proj, text, auto=False)).strip()
-            project_tools = True
-        if system:
-            history.insert(0, {"role": "system", "content": system})
-        self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
-                          "streaming": True, "isNew": True, "modelName": self._current_model,
-                          "uid": uuid.uuid4().hex[:10], "toolLog": []})
-        self._persist()
-        body = {"model": self._current_model, "messages": history, "stream": True,
-                "think": self._think}
-        tools = []
-        if use_tools:
-            tools.extend(aplan.ollama_tools())
-        if project_tools:
-            tools.extend(pidx.PROJECT_TOOLS)
-        if tools:
-            body["tools"] = tools
-        self._agent_steps = 0
-        self._answer_prefix = ""
-        self._project_tools_on = project_tools
-        self._turn_messages = list(history)
-        self._start(body)
+        self._launch_from_history()
 
     def _ensure_chat(self):
         if not self._chat:
@@ -1302,6 +1295,8 @@ class Backend(QObject):
     def _render(self):
         th, ans = split_think(self._content)
         thinking = (self._thinking + ("\n" if self._thinking and th else "") + th).strip()
+        if self._thinking_prefix:
+            thinking = (self._thinking_prefix + ("\n" if thinking else "") + thinking).strip()
         if self._answer_prefix:
             ans = (self._answer_prefix + ("\n" if ans else "") + ans).strip()
         self.msgs.update_last(msgText=ans, thinking=thinking, segments=split_segments(ans))
@@ -1414,31 +1409,12 @@ class Backend(QObject):
                 self._project_tools_on = False
             self._start(body)
             return
-        project_calls = [(n, a) for n, a in self._tool_calls if n in pidx.PROJECT_TOOL_NAMES]
-        if project_calls and not self._aborted and not err and self._agent_steps < MAX_PROJECT_STEPS:
+        agent_calls = [(n, a) for n, a in self._tool_calls
+                       if n in pidx.PROJECT_TOOL_NAMES or (n in actl.TOOL_NAMES and self._app_tools_on)]
+        limit = MAX_APP_STEPS if self._app_tools_on else MAX_PROJECT_STEPS
+        if agent_calls and not self._aborted and not err and self._agent_steps < limit:
             self._agent_steps += 1
-            results = self._run_project_tool_calls(project_calls)
-            self._append_tool_log([
-                {"name": r["name"], "summary": r["summary"], "result": (r["result"] or "")[:4000]}
-                for r in results
-            ])
-            assistant_msg = {"role": "assistant", "content": self._content or "",
-                             "tool_calls": [{"type": "function",
-                                             "function": {"name": n, "arguments": a if isinstance(a, dict) else {}}}
-                                            for n, a in project_calls]}
-            convo = list(self._turn_messages or (self._body or {}).get("messages") or [])
-            convo.append(assistant_msg)
-            for r in results:
-                content = r["result"] or ""
-                if len(content) > 3500:
-                    content = content[:3500] + "\n[tool output truncated]"
-                convo.append({"role": "tool", "tool_name": r["name"], "content": content})
-            self._turn_messages = convo
-            if self._content.strip():
-                self._answer_prefix = ((self._answer_prefix + "\n") if self._answer_prefix else "") + self._content.strip()
-            body = dict(self._body or {})
-            body["messages"] = convo
-            self._start(body)
+            self._begin_agent_calls(agent_calls)
             return
         self.render_timer.stop()
         ans = self._render()
@@ -1489,6 +1465,7 @@ class Backend(QObject):
 
     def _abort_stream_silent(self):
         """Abort the current stream without marking the assistant message as stopped."""
+        self._cancel_pending(mark_stopped=False)
         if self._reply is None:
             return
         self._restart_silent = True
@@ -1502,10 +1479,15 @@ class Backend(QObject):
             if m.get("msgRole") == "user" and (m.get("kind") or "text") == "text" and m.get("msgText"):
                 query = m["msgText"]
                 break
-        use_tools = has_audio or bool(TOOL_HINT.search(query))
+        app_tools = self._app_control and (bool(actl.APP_HINT.search(query))
+                                           or bool((self._chat or {}).get("usedAppTools")))
+        # Audio plan tools only for audio work; desktop requests like "pause music" go to app tools.
+        use_tools = has_audio or (bool(TOOL_HINT.search(query)) and not app_tools)
         system = SYSTEM_AUDIO if has_audio else ""
         if use_tools:
             system = (system + "\n\n" + SYSTEM_TOOLS).strip()
+        if app_tools:
+            system = (system + "\n\n" + actl.SYSTEM_APPS).strip()
         proj = self._project_for_chat()
         project_tools = False
         if proj.get("path") and os.path.isdir(proj["path"]):
@@ -1524,11 +1506,15 @@ class Backend(QObject):
             tools.extend(aplan.ollama_tools())
         if project_tools:
             tools.extend(pidx.PROJECT_TOOLS)
+        if app_tools:
+            tools.extend(actl.TOOLS)
         if tools:
             body["tools"] = tools
         self._agent_steps = 0
         self._answer_prefix = ""
+        self._thinking_prefix = ""
         self._project_tools_on = project_tools
+        self._app_tools_on = app_tools
         self._turn_messages = list(history)
         self._start(body)
 
@@ -1646,6 +1632,163 @@ class Backend(QObject):
         self.msgs.reset(items[:row])
         self._launch_from_history()
 
+    # ---------- agent tool calls (project + desktop app control) ----------
+    def _begin_agent_calls(self, calls):
+        """Queue the model's tool calls. Project and read-only app tools run directly;
+        mutating app tools wait for Allow/Deny on their card in the chat."""
+        self.render_timer.stop()
+        self._render()
+        last = self.msgs.items[-1] if self.msgs.items else {}
+        log = list(last.get("toolLog") or [])
+        allow_all = bool((self._chat or {}).get("appControlAllowed"))
+        queue = []
+        for name, args in calls:
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            args = args if isinstance(args, dict) else {}
+            kind = "project" if name in pidx.PROJECT_TOOL_NAMES else "app"
+            entry = {"name": name, "summary": "", "result": ""}
+            approval = "auto"
+            if kind == "app":
+                entry["summary"] = actl.summary(name, args)
+                if actl.is_mutating(name, args):
+                    approval = "allowed" if allow_all else "pending"
+                    entry["desc"] = actl.describe(name, args)
+                entry["state"] = "pending" if approval == "pending" else "running"
+                if self._chat is not None:
+                    self._chat["usedAppTools"] = True
+            queue.append({"name": name, "args": args, "kind": kind, "approval": approval,
+                          "log": len(log), "result": None})
+            log.append(entry)
+        self.msgs.update_last(toolLog=log)
+        self._pending_token += 1
+        self._pending = {"calls": queue, "i": 0, "content": self._content or "",
+                         "uid": last.get("uid", ""), "token": self._pending_token}
+        self._set_waiting(False)
+        self._persist_keep_streaming()
+        self._advance_agent()
+
+    def _persist_keep_streaming(self):
+        try:
+            self._persist()
+        except Exception:
+            pass
+
+    def _set_tool_entry(self, log_idx, **fields):
+        last = self.msgs.items[-1] if self.msgs.items else None
+        if not last:
+            return
+        log = [dict(e) for e in (last.get("toolLog") or [])]
+        if 0 <= log_idx < len(log):
+            log[log_idx].update(fields)
+            self.msgs.update_last(toolLog=log)
+
+    def _advance_agent(self):
+        p = self._pending
+        if not p:
+            return
+        calls = p["calls"]
+        while p["i"] < len(calls):
+            c = calls[p["i"]]
+            if c["kind"] == "project":
+                results = self._run_project_tool_calls([(c["name"], c["args"])])
+                r = results[0] if results else {"name": c["name"], "summary": "", "result": "no project attached"}
+                c["result"] = r["result"] or ""
+                self._set_tool_entry(c["log"], summary=r["summary"], result=(r["result"] or "")[:4000])
+                p["i"] += 1
+                continue
+            if c["approval"] == "pending":
+                return  # waits for approveTool()
+            if c["approval"] == "denied":
+                c["result"] = "Error: the user denied this action. Do not retry it."
+                self._set_tool_entry(c["log"], state="denied", result="Denied by you")
+                p["i"] += 1
+                continue
+            # run the app tool off the GUI thread (vision and launches can take a while)
+            self._set_tool_entry(c["log"], state="running")
+            token = p["token"]
+            name, args = c["name"], c["args"]
+
+            def work(token=token, name=name, args=args):
+                ok, text = actl.run(name, args)
+                self._appToolDone.emit(token, ok, text)
+            threading.Thread(target=work, daemon=True).start()
+            return
+        self._pending = None
+        self._continue_after_tools(calls, p["content"])
+
+    @Slot(int, bool, str)
+    def _on_app_tool_done(self, token, ok, text):
+        p = self._pending
+        if not p or p["token"] != token:
+            return
+        c = p["calls"][p["i"]]
+        c["result"] = text if ok else f"Error: {text}"
+        self._set_tool_entry(c["log"], state="done" if ok else "error", result=text[:4000])
+        p["i"] += 1
+        self._advance_agent()
+
+    @Slot(int, str)
+    def approveTool(self, log_idx, mode):
+        """mode: allow | chat (allow for this chat) | deny."""
+        p = self._pending
+        if not p:
+            return
+        if mode == "chat" and self._chat is not None:
+            self._chat["appControlAllowed"] = True
+        for c in p["calls"]:
+            if c["approval"] != "pending":
+                continue
+            if c["log"] == log_idx or mode == "chat":
+                c["approval"] = "denied" if mode == "deny" else "allowed"
+                self._set_tool_entry(c["log"], state="denied" if mode == "deny" else "running")
+        self._advance_agent()
+
+    def _continue_after_tools(self, calls, content):
+        assistant_msg = {"role": "assistant", "content": content or "",
+                         "tool_calls": [{"type": "function", "function": {"name": c["name"], "arguments": c["args"]}}
+                                        for c in calls]}
+        convo = list(self._turn_messages or (self._body or {}).get("messages") or [])
+        convo.append(assistant_msg)
+        for c in calls:
+            res = c["result"] or ""
+            if len(res) > 3500:
+                res = res[:3500] + "\n[tool output truncated]"
+            convo.append({"role": "tool", "tool_name": c["name"], "content": res})
+        self._turn_messages = convo
+        # Text the model writes next to tool calls is narration ("let me check..."),
+        # so it goes to the Thinking block instead of the answer.
+        th, narr = split_think(content or "")
+        narr = (th + "\n" + narr).strip() if th else narr.strip()
+        if narr:
+            self._thinking_prefix = ((self._thinking_prefix + "\n") if self._thinking_prefix else "") + narr
+        body = dict(self._body or {})
+        body["messages"] = convo
+        self._start(body)
+
+    def _cancel_pending(self, mark_stopped):
+        p = self._pending
+        if not p:
+            return False
+        self._pending = None
+        self._pending_token += 1
+        for c in p["calls"][p["i"]:]:
+            if c["approval"] == "pending":
+                self._set_tool_entry(c["log"], state="denied", result="Cancelled")
+        if mark_stopped:
+            self.render_timer.stop()
+            ans = self._render()
+            self._stats = (self._stats + " · " if self._stats else "") + "stopped"
+            self.msgs.update_last(streaming=False, stats=self._stats)
+            self._set_waiting(False)
+            self._set_busy(False)
+            self._persist()
+            self.replyFinished.emit(ans, "")
+        return True
+
     @Slot()
     def stop(self):
 
@@ -1655,6 +1798,8 @@ class Backend(QObject):
         if self._reply is not None:
             self._aborted = True
             self._reply.abort()
+        elif self._pending:
+            self._cancel_pending(mark_stopped=True)
 
     # ---------- chats ----------
     @Slot()
