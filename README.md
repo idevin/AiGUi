@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/assets/readme-header.jpg" alt="AiGUi header" width="100%"></p>
+
 # AiGUi: Ollama Chat for KDE (ollama-kde)
 
 Native KDE (Qt 6 / QML / Kirigami, PySide6) chat client for a local [Ollama](https://ollama.com) server.
