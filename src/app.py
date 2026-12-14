@@ -23,6 +23,8 @@ import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
 import app_control as actl  # noqa: E402
+import plugins as plug  # noqa: E402
+from plugins import translator as plug_translator  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -672,6 +674,9 @@ class Backend(QObject):
     planFinished = Signal(str, str)      # (uid, outcome), for tests
     uiScaleChanged = Signal()
     imageGenChanged = Signal()
+    pluginsChanged = Signal()
+    pluginResult = Signal(str, bool, str)
+    pluginOpenRequested = Signal(str, str)
     imageFinished = Signal(str, str)  # (uid, error)
     projectIndexChanged = Signal()
     infoChanged = Signal()
@@ -698,8 +703,12 @@ class Backend(QObject):
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._body, self._t0 = None, 0.0
         self._tool_calls = []
-        self._transcribe = False
+        self._plugins = plug.PluginManager(self, {})
+        self._deferred_image = ""
         self._plan_running = False
+        self.imageGenChanged.connect(self.pluginsChanged)
+        self.currentModelChanged.connect(self.pluginsChanged)
+        self.statusChanged.connect(self.pluginsChanged)
         self.worker = Worker(self)
         self.worker.progress.connect(self._on_progress)
         self.worker.analysisDone.connect(self._on_analysis_done)
@@ -796,12 +805,9 @@ class Backend(QObject):
             self._save_settings()
     thinkEnabled = Property(bool, _get_think, _set_think, notify=thinkEnabledChanged)
 
-    def _get_tr(self): return self._transcribe
+    def _get_tr(self): return self._plugins.enabled("voice")
     def _set_tr(self, v):
-        if bool(v) != self._transcribe:
-            self._transcribe = bool(v)
-            self.transcribeChanged.emit()
-            self._save_settings()
+        self.setPluginEnabled("voice", bool(v))
     transcribeEnabled = Property(bool, _get_tr, _set_tr, notify=transcribeChanged)
 
     def _get_ac(self): return self._app_control
@@ -1250,22 +1256,36 @@ class Backend(QObject):
             self._image_refine = bool(s.get("image_refine", False))
             self._embed_pref = str(s.get("embed_model") or "")
             self._info_panel_open = bool(s.get("info_panel", True))
+            saved = s.get("plugins")
+            if not isinstance(saved, dict):
+                saved = {"voice": {"enabled": bool(s.get("transcribe", False))}}  # migrate the old Speech switch
+            self._plugins = plug.PluginManager(self, saved)
         except Exception:
             pass
 
     def _save_settings(self):
         try:
             DATA.mkdir(parents=True, exist_ok=True)
-            SETTINGS.write_text(json.dumps({"model": self._current_model, "think": self._think,
-                                               "transcribe": self._transcribe,
-                                               "app_control": self._app_control,
-                                               "ui_scale": self._ui_scale,
-                                               "image_model": self._image_model,
-                                               "image_size": self._image_size,
-                                               "image_steps": self._image_steps,
-                                               "image_refine": self._image_refine,
-                                               "embed_model": self._embed_pref,
-                                               "info_panel": self._info_panel_open}))
+            try:
+                cur = json.loads(SETTINGS.read_text())
+                if not isinstance(cur, dict):
+                    cur = {}
+            except Exception:
+                cur = {}
+            cur.update({"model": self._current_model, "think": self._think,
+                        "transcribe": self._plugins.enabled("voice"),
+                        "app_control": self._app_control,
+                        "ui_scale": self._ui_scale,
+                        "image_model": self._image_model,
+                        "image_size": self._image_size,
+                        "image_steps": self._image_steps,
+                        "image_refine": self._image_refine,
+                        "embed_model": self._embed_pref,
+                        "info_panel": self._info_panel_open,
+                        "plugins": self._plugins.to_state()})
+            tmp = SETTINGS.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(cur, indent=2))
+            os.replace(tmp, SETTINGS)
         except Exception:
             pass
 
@@ -1614,7 +1634,8 @@ class Backend(QObject):
             self._start(body)
             return
         agent_calls = [(n, a) for n, a in self._tool_calls
-                       if n in pidx.PROJECT_TOOL_NAMES or (n in actl.TOOL_NAMES and self._app_tools_on)]
+                       if n in pidx.PROJECT_TOOL_NAMES or (n in actl.TOOL_NAMES and self._app_tools_on)
+                       or n in self._plugins.tool_names()]
         limit = MAX_APP_STEPS if self._app_tools_on else MAX_PROJECT_STEPS
         if agent_calls and not self._aborted and not err and self._agent_steps < limit:
             self._agent_steps += 1
@@ -1640,6 +1661,8 @@ class Backend(QObject):
         if err:
             self.errorOccurred.emit(err)
         self.replyFinished.emit(ans, err)
+        if self._deferred_image:
+            QTimer.singleShot(250, self._run_deferred_image)
 
 
     def _drop_active_reply(self):
@@ -1712,6 +1735,8 @@ class Backend(QObject):
             tools.extend(pidx.PROJECT_TOOLS)
         if app_tools:
             tools.extend(actl.TOOLS)
+        plugin_tools = self._plugins.tools_for(query, extra=lambda p: p.id != "voice" or has_audio)
+        tools.extend(plugin_tools)
         if tools:
             body["tools"] = tools
         self._agent_steps = 0
@@ -1853,9 +1878,13 @@ class Backend(QObject):
                 except Exception:
                     args = {}
             args = args if isinstance(args, dict) else {}
-            kind = "project" if name in pidx.PROJECT_TOOL_NAMES else "app"
+            kind = "project" if name in pidx.PROJECT_TOOL_NAMES else \
+                   ("plugin" if self._plugins.owner_of(name) is not None else "app")
             entry = {"name": name, "summary": "", "result": ""}
             approval = "auto"
+            if kind == "plugin":
+                entry["summary"] = self._plugins.owner_of(name).summary(name, args)
+                entry["state"] = "running"
             if kind == "app":
                 entry["summary"] = actl.summary(name, args)
                 if actl.is_mutating(name, args):
@@ -1904,6 +1933,23 @@ class Backend(QObject):
                 self._set_tool_entry(c["log"], summary=r["summary"], result=(r["result"] or "")[:4000])
                 p["i"] += 1
                 continue
+            if c["kind"] == "plugin":
+                owner = self._plugins.owner_of(c["name"])
+                if owner is not None and c["name"] in owner.gui_tools:
+                    ok, text = self._plugins.run(c["name"], c["args"])
+                    c["result"] = text if ok else f"Error: {text}"
+                    self._set_tool_entry(c["log"], state="done" if ok else "error", result=text[:4000])
+                    p["i"] += 1
+                    continue
+                self._set_tool_entry(c["log"], state="running")
+                token = p["token"]
+                name, args = c["name"], c["args"]
+
+                def pwork(token=token, name=name, args=args):
+                    ok, text = self._plugins.run(name, args)
+                    self._appToolDone.emit(token, ok, text)
+                threading.Thread(target=pwork, daemon=True).start()
+                return
             if c["approval"] == "pending":
                 return  # waits for approveTool()
             if c["approval"] == "denied":
@@ -2149,6 +2195,9 @@ class Backend(QObject):
         if not prompt:
             self.errorOccurred.emit("Usage: /image <prompt>")
             return
+        if not self._plugins.enabled("image"):
+            self.errorOccurred.emit("The Image skill is turned off. Turn it on under Skills.")
+            return
         if not self._comfy_online and not ig.ping().get("ok"):
             self.errorOccurred.emit("ComfyUI is not running. Start the comfyui service and try again.")
             return
@@ -2233,6 +2282,67 @@ class Backend(QObject):
             self._persist()
         self.imageFinished.emit(uid, err or "generation failed")
 
+
+    # ---------- plugins (skills) ----------
+    def _get_plugins(self):
+        return self._plugins.describe(lambda n: QUrl.fromLocalFile(str(_icon(n))).toString() if n else "")
+    plugins = Property("QVariantList", _get_plugins, notify=pluginsChanged)
+
+    @Slot(str, bool)
+    def setPluginEnabled(self, pid, on):
+        if self._plugins.set_enabled(pid, bool(on)):
+            if pid == "voice":
+                self.transcribeChanged.emit()
+            self.pluginsChanged.emit()
+            self._save_settings()
+
+    @Slot(str, str, "QVariant")
+    def setPluginSetting(self, pid, key, value):
+        p = self._plugins.get(pid)
+        if p is not None and p.set(key, value):
+            self.pluginsChanged.emit()
+            if pid == "image":
+                self.imageGenChanged.emit()
+            self._save_settings()
+
+    @Slot(str, str)
+    def openPlugin(self, pid, text):
+        """Ask the window to open a skill popup (optionally with text, e.g. a message to translate)."""
+        if self._plugins.get(pid) is not None:
+            self.pluginOpenRequested.emit(pid, text or "")
+
+    @Slot(str, str, str)
+    def translateText(self, rid, text, language):
+        """Translate on a worker thread; the answer arrives through pluginResult(rid, ok, text)."""
+        if not self._plugins.enabled("translator"):
+            self.pluginResult.emit(rid, False, "The Translator skill is turned off.")
+            return
+        model, lang = self._current_model, (language or self._plugins.get("translator").get("target"))
+
+        def work():
+            try:
+                self.pluginResult.emit(rid, True, plug_translator.translate(text, lang, model))
+            except Exception as e:
+                self.pluginResult.emit(rid, False, str(e) or e.__class__.__name__)
+        threading.Thread(target=work, daemon=True, name="translate").start()
+
+    def attached_audio_paths(self):
+        return [(m.get("card") or {}).get("path", "") for m in self.msgs.items if (m.get("kind") or "") == "audio"]
+
+    def queue_image_from_tool(self, prompt):
+        prompt = (prompt or "").strip()
+        if not prompt:
+            return False, "empty prompt"
+        if not self._comfy_online and not ig.ping().get("ok"):
+            return False, "ComfyUI is not running"
+        self._deferred_image = prompt
+        return True, "Image generation will start when this reply is finished; the picture appears in the chat."
+
+    def _run_deferred_image(self):
+        prompt, self._deferred_image = self._deferred_image, ""
+        if prompt and not self._busy:
+            self.generateImage(prompt)
+
     # ---------- audio: attachment and analysis ----------
     @Slot(str, result=bool)
     def attachAudio(self, url):
@@ -2251,7 +2361,7 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "user", "kind": "audio", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
-        self._run_analysis(uid, path, self._transcribe)
+        self._run_analysis(uid, path, self._get_tr())
         self._restart_if_generating()
         return True
 
@@ -2618,6 +2728,10 @@ class Backend(QObject):
 
     def _run_analysis(self, uid, path, asr):
         chat_id = self._chat["id"] if self._chat else ""
+        try:
+            aa.TRANSCRIBE_MAX_SECONDS = int(self._plugins.get("voice").get("max_seconds"))
+        except Exception:
+            pass
         w = self.worker
 
         def job():
@@ -2677,7 +2791,7 @@ class Backend(QObject):
             return
         c.update(state="analyzing", progress=0.0, stage="Queued", error="")
         self.msgs.update_uid(uid, card=c)
-        self._run_analysis(uid, c["path"], self._transcribe)
+        self._run_analysis(uid, c["path"], self._get_tr())
 
     @Slot(str)
     def copyReport(self, uid):

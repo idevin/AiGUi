@@ -97,16 +97,6 @@ QQC2.Popup {
             QQC2.ToolTip.text: qsTr("qwen3 thinking mode (turn off for faster answers)")
         }
         AppSwitch {
-            text: qsTr("Speech")
-            checked: backend.transcribeEnabled
-            enabled: backend.whisperReady
-            onToggled: backend.transcribeEnabled = checked
-            QQC2.ToolTip.visible: hovered
-            QQC2.ToolTip.text: backend.whisperReady ? qsTr("Transcribe speech in attached audio (whisper.cpp, local)")
-                                                    : qsTr("Speech recognition needs whisper.cpp and a ggml model")
-        }
-
-        AppSwitch {
             objectName: "appControlSwitch"
             text: qsTr("App control")
             checked: backend.appControlEnabled
@@ -148,71 +138,27 @@ QQC2.Popup {
         }
 
         ColumnLayout {
+            objectName: "skillsShortcuts"
+            Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
-            QQC2.Label { text: qsTr("Image generation"); opacity: 0.7; font: Theme.smallFont }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.sectionSpacing
-                QQC2.Label { text: qsTr("Model"); Layout.preferredWidth: Kirigami.Units.gridUnit * 6 }
-                AppComboBox {
-                    id: imageModelBox
-                    Layout.fillWidth: true
-                    model: backend.imageModelLabels
-                    currentIndex: Math.max(0, backend.imageModelIds.indexOf(backend.imageModel))
-                    onActivated: backend.imageModel = backend.imageModelIds[index]
-                    Connections {
-                        target: backend
-                        function onImageGenChanged() {
-                            imageModelBox.currentIndex = Math.max(0, backend.imageModelIds.indexOf(backend.imageModel))
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.sectionSpacing
-                QQC2.Label { text: qsTr("Size"); Layout.preferredWidth: Kirigami.Units.gridUnit * 6 }
-                AppComboBox {
-                    id: imageSizeBox
-                    Layout.fillWidth: true
-                    model: backend.imageSizePresets
-                    currentIndex: Math.max(0, backend.imageSizePresets.indexOf(backend.imageSize))
-                    onActivated: backend.imageSize = backend.imageSizePresets[index]
-                    Connections {
-                        target: backend
-                        function onImageGenChanged() {
-                            imageSizeBox.currentIndex = Math.max(0, backend.imageSizePresets.indexOf(backend.imageSize))
-                        }
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.sectionSpacing
-                QQC2.Label { text: qsTr("Steps"); Layout.preferredWidth: Kirigami.Units.gridUnit * 6 }
-                AppSpinBox {
-                    id: imageStepsBox
-                    from: 1
-                    to: 60
-                    value: backend.imageSteps
-                    onValueModified: backend.imageSteps = value
-                    Connections {
-                        target: backend
-                        function onImageGenChanged() { imageStepsBox.value = backend.imageSteps }
-                    }
-                }
-            }
-            AppSwitch {
-                text: qsTr("Refine prompt")
-                checked: backend.imageRefine
-                onToggled: backend.imageRefine = checked
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: qsTr("Let the chat model expand the prompt before generating")
-            }
+            QQC2.Label { text: qsTr("Skills"); opacity: 0.7; font: Theme.smallFont }
             QQC2.Label {
-                text: backend.comfyOnline ? qsTr("ComfyUI online") : qsTr("ComfyUI offline — start the comfyui service")
-                color: backend.comfyOnline ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                opacity: 0.55
                 font: Theme.smallFont
+                text: qsTr("Translation, speech and image generation are add-ons. Their settings live in each skill.")
+            }
+            RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Repeater {
+                    model: backend.plugins
+                    delegate: AppButton {
+                        required property var modelData
+                        text: modelData.name
+                        onClicked: { popup.close(); backend.openPlugin(modelData.id, "") }
+                    }
+                }
             }
         }
 

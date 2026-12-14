@@ -31,6 +31,12 @@ Kirigami.ApplicationWindow {
     onInfoLiveChanged: backend.setInfoActive(infoLive)
     Component.onCompleted: backend.setInfoActive(infoLive)
 
+    PluginPopup { id: pluginPopup }
+    Connections {
+        target: backend
+        function onPluginOpenRequested(pid, text) { pluginPopup.openFor(pid, text) }
+    }
+
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
     pageStack.initialPage: Kirigami.Page {
         id: page

@@ -353,6 +353,9 @@ def spectrogram_png(mono, sr, path, width=900, height=200):
 
 
 # ---------------------------------------------------------------- whisper.cpp (optional)
+TRANSCRIBE_MAX_SECONDS = 300  # set by the Voice skill
+
+
 def whisper_model():
     env = os.environ.get("OLLAMA_KDE_WHISPER_MODEL")
     if env and Path(env).is_file():
@@ -473,7 +476,7 @@ def analyze(path, progress=lambda p, s: None, transcribe_speech=False):
     if transcribe_speech:
         progress(0.88, "Speech recognition (whisper.cpp)")
         try:
-            asr = transcribe(path)
+            asr = transcribe(path, max_seconds=TRANSCRIBE_MAX_SECONDS)
         except Exception as e:
             asr = {"available": True, "error": str(e)[:200]}
 

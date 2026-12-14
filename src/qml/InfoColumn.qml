@@ -8,8 +8,22 @@ import AiGUi 1.0
 // model details from Ollama /api/show and /api/tags, context from the last reply's
 // prompt_eval_count + eval_count against the loaded context length in /api/ps,
 // GPU memory from nvidia-smi, speed from the last reply's eval_count / eval_duration.
+Item {
+    id: infoRoot
+    clip: flick.contentHeight > flick.height
+
+    Flickable {
+        id: flick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: aside.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: QQC2.ScrollBar.AsNeeded; width: 6 }
+
 ColumnLayout {
     id: aside
+    width: flick.width
     spacing: Theme.gap
     readonly property var d: backend.info
 
@@ -111,5 +125,26 @@ ColumnLayout {
             }
         }
     }
-    Item { Layout.fillHeight: true }
+
+    QQC2.Label {
+        objectName: "skillsHeader"
+        text: qsTr("SKILLS")
+        Layout.topMargin: 6
+        Layout.leftMargin: 6
+        font.family: Theme.bodyFamily
+        font.pointSize: Theme.smallFont.pointSize
+        font.letterSpacing: 0.8
+        opacity: 0.55
+    }
+    Repeater {
+        model: backend.plugins
+        delegate: SkillCard {
+            required property var modelData
+            plugin: modelData
+            onOpened: backend.openPlugin(modelData.id, "")
+        }
+    }
+    Item { Layout.preferredHeight: 4 }
+}
+    }
 }

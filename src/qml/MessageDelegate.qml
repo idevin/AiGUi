@@ -163,6 +163,42 @@ Item {
                     onTriggered: backend.retryFromUser(msg.index)
                 }
                 QQC2.MenuItem {
+                    id: translateItem
+                    objectName: "userTranslateItem"
+                    visible: backend.plugins.some(p => p.id === "translator" && p.enabled)
+                    height: visible ? implicitHeight : 0
+                    text: qsTr("Translate…")
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 8
+                        color: translateItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                             : translateItem.hovered ? Theme.popupHover : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 12
+                        Image {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            source: {
+                                const l = backend.plugins
+                                for (let i = 0; i < l.length; ++i) if (l[i].id === "translator") return l[i].icon
+                                return ""
+                            }
+                            sourceSize.width: 48
+                            sourceSize.height: 48
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                        }
+                        QQC2.Label {
+                            text: translateItem.text
+                            color: Theme.popupText
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    onTriggered: backend.openPlugin("translator", msg.msgText || "")
+                }
+                QQC2.MenuItem {
                     id: copyItem
                     objectName: "userCopyItem"
                     text: qsTr("Copy")

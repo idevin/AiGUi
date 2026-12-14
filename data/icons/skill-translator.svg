@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <!-- 2D anime translator badge: two speech bubbles, white with an A, crimson with text lines. -->
+  <circle cx="32" cy="32" r="29" fill="#2a1a1d" stroke="#C62E3A" stroke-width="3"/>
+  <circle cx="32" cy="32" r="25" fill="#3a2226" opacity="0.55"/>
+  <path d="M30 29h12a8 8 0 0 1 8 8v3a8 8 0 0 1-8 8h-1l3 6-9-6h-5a8 8 0 0 1-8-8v-3a8 8 0 0 1 8-8z" fill="#C62E3A" stroke="#ff8a92" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M33 36h12M33 41h8" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M20 14h12a8 8 0 0 1 8 8v3a8 8 0 0 1-8 8h-5l-8 5 2-5.5A8 8 0 0 1 12 25v-3a8 8 0 0 1 8-8z" fill="#ffffff" stroke="#ffd5d8" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M19.4 29.5L25.5 17.5l6.1 12M21.6 25.6h7.8" stroke="#C62E3A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 12.26l0.9900000000000001 2.75 2.75 0.9900000000000001-2.75 0.9900000000000001-0.9900000000000001 2.75-0.9900000000000001-2.75-2.75-0.9900000000000001 2.75-0.9900000000000001z" fill="#ffffff"/>
+  <circle cx="14" cy="47" r="1.8" fill="#ff8a92"/>
+</svg>
