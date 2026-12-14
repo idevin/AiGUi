@@ -79,15 +79,19 @@ QQC2.Popup {
                 visible: popup.matches(modelData.title, modelData.projectName)
                 height: visible ? implicitHeight : 0
                 highlighted: modelData.id === backend.currentChatId
-                leftPadding: Theme.inputPaddingH
+                // The Breeze style insets the background (leftInset), so the bar is placed
+                // in delegate coordinates: inside the left padding, clear of the text.
+                readonly property int barX: 7
+                leftPadding: Math.max(Theme.inputPaddingH, barX + 3 + 8)
                 hoverEnabled: true
                 background: Rectangle {
+                    id: rowBg
                     radius: 12
                     color: del.highlighted ? Theme.hover : del.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
                     Rectangle {
                         visible: del.highlighted
                         width: 3; height: 16; radius: 2
-                        x: 5
+                        x: del.barX - rowBg.x
                         anchors.verticalCenter: parent.verticalCenter
                         color: Theme.accent
                     }
