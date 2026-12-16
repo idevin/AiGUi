@@ -196,7 +196,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
-                    onTriggered: backend.openPlugin("translator", msg.msgText || "")
+                    onTriggered: backend.translateMessage(msg.index)
                 }
                 QQC2.MenuItem {
                     id: copyItem

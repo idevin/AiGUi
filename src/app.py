@@ -678,6 +678,7 @@ class Backend(QObject):
     pluginResult = Signal(str, bool, str)
     pluginOpenRequested = Signal(str, str)
     imageFinished = Signal(str, str)  # (uid, error)
+    translationDone = Signal(str, bool, str, str)  # uid, ok, text, note
     projectIndexChanged = Signal()
     infoChanged = Signal()
     infoPanelOpenChanged = Signal()
@@ -710,6 +711,8 @@ class Backend(QObject):
         self.currentModelChanged.connect(self.pluginsChanged)
         self.statusChanged.connect(self.pluginsChanged)
         self.worker = Worker(self)
+        self.translationDone.connect(self._on_translation_done)
+        self._translate_cancel = None
         self.worker.progress.connect(self._on_progress)
         self.worker.analysisDone.connect(self._on_analysis_done)
         self.worker.analysisFailed.connect(self._on_analysis_failed)
@@ -1400,6 +1403,8 @@ class Backend(QObject):
             self.currentChatIdChanged.emit()
         self._ensure_chat()
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
+        if self._maybe_translate_turn(text):
+            return
         self._launch_from_history()
 
     def _ensure_chat(self):
@@ -2042,6 +2047,8 @@ class Backend(QObject):
     @Slot()
     def stop(self):
 
+        if self._translate_cancel is not None:
+            self._translate_cancel.set()
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
@@ -2344,6 +2351,146 @@ class Backend(QObject):
         prompt, self._deferred_image = self._deferred_image, ""
         if prompt and not self._busy:
             self.generateImage(prompt)
+
+
+    # ---------- Translator skill: deterministic routing of chat translation requests ----------
+    def _turn_files(self):
+        """Text files attached to the current (latest) user turn."""
+        items = self.msgs.items
+        end = len(items) - 1  # the user text just appended
+        start = end
+        while start > 0:
+            m = items[start - 1]
+            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
+                start -= 1
+            else:
+                break
+        return [m for m in items[start:end] if (m.get("kind") or "") == "file"
+                and (m.get("card") or {}).get("fileKind") == "text"]
+
+    def _previous_message_text(self):
+        for m in reversed(self.msgs.items[:-1]):
+            if (m.get("kind") or "text") == "text" and (m.get("msgText") or "").strip():
+                # skip the user request itself
+                if m is self.msgs.items[-1]:
+                    continue
+                return m["msgText"].strip()
+        return ""
+
+    def _maybe_translate_turn(self, text):
+        if not self._plugins.enabled("translator"):
+            return False
+        req = plug_translator.parse_request(text)
+        if req is None:
+            return False
+        lang, payload = req
+        files = self._turn_files()
+        jobs = []
+        if payload:
+            jobs.append({"kind": "text", "text": payload})
+        for f in files:
+            jobs.append({"kind": "file", "card": f.get("card") or {}})
+        if not jobs:
+            prev = self._previous_message_text()
+            if not prev:
+                return False
+            jobs.append({"kind": "text", "text": prev})
+        self._start_translation(jobs, lang)
+        return True
+
+    def _start_translation(self, jobs, lang):
+        tr = self._plugins.get("translator")
+        lang = lang or tr.get("target") or "English"
+        model = tr.translation_model() if hasattr(tr, "translation_model") else self._current_model
+        uid = uuid.uuid4().hex[:10]
+        self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                          "streaming": True, "isNew": True, "modelName": "Translator", "uid": uid,
+                          "toolLog": [], "stats": ""})
+        self._persist()
+        self._set_busy(True)
+        cancel = threading.Event()
+        self._translate_cancel = cancel
+
+        def job():
+            outputs, notes = [], []
+            try:
+                for j in jobs:
+                    if cancel.is_set():
+                        raise RuntimeError("cancelled")
+                    if j["kind"] == "text":
+                        outputs.append(plug_translator.translate_long(
+                            j["text"], lang, model, cancelled=cancel.is_set))
+                        continue
+                    card = j["card"]
+                    src = Path(card.get("path") or "")
+                    try:
+                        content = src.read_text(encoding="utf-8", errors="replace")
+                    except OSError as e:
+                        raise RuntimeError(f"could not read {src.name}: {e}")
+                    limit = 120_000
+                    cut = len(content) > limit
+                    content = content[:limit]
+                    translated = plug_translator.translate_long(content, lang, model, cancelled=cancel.is_set)
+                    code = plug_translator.LANG_CODES.get(lang, lang.lower()[:2])
+                    dest = src.with_name(f"{src.stem}.{code}{src.suffix}")
+                    saved = ""
+                    try:
+                        dest.write_text(translated, encoding="utf-8")
+                        saved = str(dest)
+                    except OSError:
+                        pass
+                    head = f"**{card.get('file') or src.name}** → {lang}"
+                    outputs.append((head + "\n\n" if len(jobs) > 1 or jobs[0]["kind"] == "text" else "") + translated.strip())
+                    if saved:
+                        notes.append(f"Saved: {saved}")
+                        outputs[-1] += f"\n\nSaved: {saved}"
+                    if cut:
+                        notes.append(f"{src.name}: only the first {limit // 1000}k characters were translated.")
+                self.translationDone.emit(uid, True, "\n\n".join(outputs), "\n".join(notes) + f"\x00{lang}\x00{model}")
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                self.translationDone.emit(uid, False, "", msg + f"\x00{lang}\x00{model}")
+        threading.Thread(target=job, daemon=True, name=f"translate-{uid}").start()
+
+    @Slot(str, bool, str, str)
+    def _on_translation_done(self, uid, ok, text, meta):
+        parts = meta.split("\x00")
+        note = parts[0] if parts else ""
+        lang = parts[1] if len(parts) > 1 else ""
+        model = parts[2] if len(parts) > 2 else ""
+        self._translate_cancel = None
+        idx = next((i for i, m in enumerate(self.msgs.items) if m.get("uid") == uid), -1)
+        self._set_busy(False)
+        if idx < 0:
+            return
+        if not ok and note == "cancelled":
+            body = "Translation stopped."
+        elif not ok:
+            body = f"Translation failed: {note}"
+            note = ""
+        else:
+            body = text
+        stats = f"Translator · {model} · → {lang}" + (" · stopped" if note == "" and not ok and body.endswith("stopped.") else "")
+        self.msgs.update_uid(uid, msgText=body, segments=split_segments(body), streaming=False, stats=stats,
+                             errorText="" if ok else body)
+        if note and ok:
+            self.noticeOccurred.emit(note.replace("\n", "  "))
+        self._persist()
+        self.replyFinished.emit(body, "" if ok else body)
+
+    @Slot(int)
+    def translateMessage(self, row):
+        """Bubble menu 'Translate': translate that user message into the default target and append the result."""
+        items = self.msgs.items
+        if row < 0 or row >= len(items) or self._busy:
+            return
+        text = (items[row].get("msgText") or "").strip()
+        if not text:
+            return
+        if not self._plugins.enabled("translator"):
+            self.errorOccurred.emit("The Translator skill is turned off. Turn it on under Skills.")
+            return
+        self._start_translation([{"kind": "text", "text": text}], "")
 
     # ---------- audio: attachment and analysis ----------
     @Slot(str, result=bool)

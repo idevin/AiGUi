@@ -443,7 +443,7 @@ Item {
 
     Shortcut { sequence: "Ctrl+O"; onActivated: attachMenu.open() }
     Shortcut { sequence: "Ctrl+N"; onActivated: view.switchTo("") }
-    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: backend.openPlugin("translator", input.text) }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: backend.openPlugin("translator", "") }
     Shortcut { sequence: "Escape"; enabled: backend.busy; onActivated: backend.stop() }
     ModelMenu {
         id: modelMenu
