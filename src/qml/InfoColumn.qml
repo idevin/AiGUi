@@ -136,13 +136,20 @@ ColumnLayout {
         font.letterSpacing: 0.8
         opacity: 0.55
     }
-    Repeater {
-        model: backend.plugins
-        delegate: SkillCard {
-            required property var modelData
-            plugin: modelData
-            onOpened: backend.openPlugin(modelData.id, "")
+    RowLayout {
+        objectName: "skillsRow"
+        Layout.fillWidth: true
+        Layout.leftMargin: 2
+        spacing: 14
+        Repeater {
+            model: backend.plugins
+            delegate: SkillCard {
+                required property var modelData
+                plugin: modelData
+                onSettingsRequested: backend.openPlugin(modelData.id, "")
+            }
         }
+        Item { Layout.fillWidth: true }
     }
     Item { Layout.preferredHeight: 4 }
 }

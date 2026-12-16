@@ -1,88 +1,96 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import AiGUi 1.0
 
-// Compact Bento card for one skill (plugin): anime icon, name, one-line status, on/off switch.
-// Clicking the card (not the switch) opens the skill's popup.
+// Small round icon button for one skill (plugin): the anime icon only, no label, no switch.
+// Left click turns the add-on on or off; right click opens its settings.
+// On: full colour with a crimson ring and a soft glow. Off: dimmed and desaturated, no ring.
 Item {
     id: card
     property var plugin: ({})
     property bool previewHover: false
-    signal opened()
-    Layout.fillWidth: true
-    implicitHeight: 66
-    objectName: "skillCard_" + (plugin.id || "")
+    signal settingsRequested()
+    readonly property bool on: !!plugin.enabled
+    readonly property bool lit: hover.hovered || card.previewHover
+    objectName: "skillIcon_" + (plugin.id || "")
 
-    Panel { kind: "tile"; anchors.fill: parent }
+    implicitWidth: 44
+    implicitHeight: 44
+    Layout.preferredWidth: 44
+    Layout.preferredHeight: 44
+
+    // soft crimson glow behind the ring while the skill is on
+    Rectangle {
+        anchors.centerIn: parent
+        width: parent.width + 8
+        height: width
+        radius: width / 2
+        color: "transparent"
+        border.width: 4
+        border.color: Theme.accent
+        opacity: card.on ? (card.lit ? 0.55 : 0.32) : 0
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+    }
     Rectangle {
         anchors.fill: parent
-        radius: 24
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.accent
-        opacity: (hover.hovered || card.previewHover) ? 0.9 : 0
-        Behavior on opacity { NumberAnimation { duration: 140 } }
+        radius: width / 2
+        color: card.lit ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(1, 1, 1, 0.04)
+        border.width: card.on ? 2 : 1
+        border.color: card.on ? Theme.accent : (card.lit ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.10))
+        Behavior on color { ColorAnimation { duration: 180 } }
+        Behavior on border.color { ColorAnimation { duration: 180 } }
     }
-    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-    MouseArea {
-        anchors.fill: parent
-        onClicked: card.opened()
-        Accessible.role: Accessible.Button
-        Accessible.name: card.plugin.name || ""
-    }
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 12
-        anchors.rightMargin: 12
-        spacing: 10
+
+    Item {
+        id: iconBox
+        anchors.centerIn: parent
+        width: 32
+        height: 32
+        scale: mouse.pressed ? 0.9 : (card.lit ? 1.06 : 1)
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         Image {
-            Layout.preferredWidth: 40
-            Layout.preferredHeight: 40
+            id: icon
+            anchors.fill: parent
             sourceSize.width: 96
             sourceSize.height: 96
             fillMode: Image.PreserveAspectFit
             smooth: true
             source: card.plugin.icon || ""
-            opacity: card.plugin.enabled ? 1 : 0.45
-            Behavior on opacity { NumberAnimation { duration: 140 } }
+            visible: false
         }
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-            QQC2.Label {
-                text: card.plugin.name || ""
-                font.family: Theme.bodyFamily
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            RowLayout {
-                spacing: 5
-                Layout.fillWidth: true
-                Rectangle {
-                    Layout.preferredWidth: 6
-                    Layout.preferredHeight: 6
-                    radius: 3
-                    color: !card.plugin.enabled ? Qt.rgba(1, 1, 1, 0.25) : card.plugin.statusOk ? "#5fd38a" : "#e0a34a"
-                }
-                QQC2.Label {
-                    text: card.plugin.enabled ? (card.plugin.status || "") : qsTr("Off")
-                    font: Theme.smallFont
-                    opacity: 0.6
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-            }
+        MultiEffect {
+            anchors.fill: icon
+            source: icon
+            saturation: card.on ? 0 : -1
+            brightness: card.on ? 0 : -0.15
+            opacity: card.on ? 1 : 0.4
+            Behavior on saturation { NumberAnimation { duration: 180 } }
+            Behavior on opacity { NumberAnimation { duration: 180 } }
         }
-        AppSwitch {
-            objectName: "skillSwitch"
-            checked: !!card.plugin.enabled
-            onToggled: backend.setPluginEnabled(card.plugin.id, checked)
-            QQC2.ToolTip.visible: hovered
-            QQC2.ToolTip.text: checked ? qsTr("Turn %1 off").arg(card.plugin.name) : qsTr("Turn %1 on").arg(card.plugin.name)
+    }
+
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: (e) => {
+            if (e.button === Qt.RightButton)
+                card.settingsRequested()
+            else
+                backend.setPluginEnabled(card.plugin.id, !card.on)
         }
+        Accessible.role: Accessible.Button
+        Accessible.name: card.plugin.name || ""
+    }
+    QQC2.ToolTip.visible: hover.hovered
+    QQC2.ToolTip.delay: 400
+    QQC2.ToolTip.text: {
+        const name = card.plugin.name || ""
+        const st = card.on ? (card.plugin.status || "") : qsTr("Off")
+        return st.length > 0 ? name + " · " + st : name
     }
 }
