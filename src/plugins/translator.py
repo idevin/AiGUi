@@ -8,6 +8,9 @@ import urllib.request
 from . import Plugin
 
 OLLAMA = "http://127.0.0.1:11434"
+# Default translation model: winner of the local translation comparison on the RTX 5060 (8 GB).
+DEFAULT_MODEL = "qwen3.5:9b"
+CHAT_MODEL = ""   # setting value meaning "use the current chat model"
 LANGUAGES = ["English", "Russian", "Spanish", "French", "German", "Italian", "Portuguese", "Ukrainian",
              "Chinese", "Japanese", "Korean", "Vietnamese", "Thai", "Khmer", "Turkish", "Arabic", "Hindi"]
 
@@ -56,7 +59,11 @@ class TranslatorPlugin(Plugin):
     panel = "translator"
     hint = re.compile(r"translat|переве[сд]|перевод|traduc|übersetz|翻译|翻訳", re.I)
     settings = ({"key": "target", "label": "Translate into", "type": "choice", "default": "English",
-                 "choices": [{"value": l, "label": l} for l in LANGUAGES]},)
+                 "choices": [{"value": l, "label": l} for l in LANGUAGES]},
+                # choices are filled at runtime with the installed Ollama models (see model_choices)
+                {"key": "model", "label": "Model", "type": "choice", "default": DEFAULT_MODEL,
+                 "choices": [{"value": CHAT_MODEL, "label": "Chat model"},
+                             {"value": DEFAULT_MODEL, "label": DEFAULT_MODEL}]},)
     tools = ({"type": "function", "function": {
         "name": "translate_text",
         "description": "Translate a piece of text into another language with the local translator.",
@@ -65,13 +72,47 @@ class TranslatorPlugin(Plugin):
             "target_language": {"type": "string", "description": "Language name, e.g. English, Russian, Japanese. Optional."}},
             "required": ["text"]}}},)
 
+    # --- model ----------------------------------------------------------------
+    def installed_models(self):
+        names = list(getattr(self.host, "_models", []) or [])
+        return [n for n in names if "embed" not in n.lower()]
+
+    def model_choices(self):
+        choices = [{"value": CHAT_MODEL, "label": "Chat model"}]
+        names = self.installed_models()
+        for n in names:
+            choices.append({"value": n, "label": n})
+        cur = self._store.get("model", DEFAULT_MODEL)
+        if cur and cur not in names:
+            choices.append({"value": cur, "label": cur + " (not installed)"})
+        return choices
+
+    def set(self, key, value):
+        if key == "model":
+            self._store[key] = str(value)
+            return True
+        return super().set(key, value)
+
+    def translation_model(self):
+        """Model used for translations: the chosen one, or the chat model if it is
+        'Chat model' or no longer installed."""
+        chosen = self.get("model")
+        chat = getattr(self.host, "_current_model", "") or ""
+        if not chosen:
+            return chat
+        installed = self.installed_models()
+        if installed and chosen not in installed:
+            return chat
+        return chosen
+
     def status(self):
         h = self.host
-        if not getattr(h, "_current_model", ""):
+        model = self.translation_model()
+        if not model:
             return False, "No model selected"
         if getattr(h, "_status", "") not in ("online", ""):
             return False, "Ollama offline"
-        return True, "Ollama · " + h._current_model
+        return True, "Ollama · " + model
 
     def summary(self, name, args):
         t = str(args.get("text", "")).strip().replace("\n", " ")
@@ -80,6 +121,6 @@ class TranslatorPlugin(Plugin):
     def run_tool(self, name, args):
         lang = str(args.get("target_language") or self.get("target"))
         try:
-            return True, translate(str(args.get("text", "")), lang, self.host._current_model)
+            return True, translate(str(args.get("text", "")), lang, self.translation_model())
         except Exception as e:
             return False, str(e)

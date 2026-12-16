@@ -2317,7 +2317,9 @@ class Backend(QObject):
         if not self._plugins.enabled("translator"):
             self.pluginResult.emit(rid, False, "The Translator skill is turned off.")
             return
-        model, lang = self._current_model, (language or self._plugins.get("translator").get("target"))
+        translator = self._plugins.get("translator")
+        model = translator.translation_model() if hasattr(translator, "translation_model") else self._current_model
+        lang = language or translator.get("target")
 
         def work():
             try:

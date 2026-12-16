@@ -147,6 +147,8 @@ class PluginManager:
             fields = []
             for f in p.settings:
                 d = dict(f)
+                if f.get("key") == "model" and hasattr(p, "model_choices"):
+                    d["choices"] = p.model_choices()
                 d["value"] = p.get(f["key"])
                 fields.append(d)
             rows.append({"id": pid, "name": p.name, "description": p.description, "icon": icon_url(p.icon),
