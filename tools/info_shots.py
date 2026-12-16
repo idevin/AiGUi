@@ -36,6 +36,13 @@ win.setFlags(win.flags() | Qt.WindowTransparentForInput | Qt.WindowDoesNotAccept
 win.setOpacity(0.0); win.setX(-3000)
 win.setProperty("width", 1400); win.setProperty("height", 900)
 backend.chatsChanged.emit(); backend.currentChatIdChanged.emit()
+def geom():
+    def walk(it):
+        if it.objectName() in ("infoContext", "infoSpeed", "infoGpu", "infoModel"):
+            par = it.parentItem()
+            print("geom", it.objectName(), "x", it.x(), "y", it.y(), "w", it.width(), "h", it.height(), "implicit", it.implicitHeight, "parent", par.objectName() or par.metaObject().className(), "py", par.y(), flush=True)
+        for c in it.childItems(): walk(c)
+    walk(win.contentItem())
 def s1():
     backend.setInfoActive(True)
     QTimer.singleShot(1500, s2)
@@ -50,6 +57,7 @@ def s2():
         print("usage", e, flush=True)
     QTimer.singleShot(800, s3)
 def s3():
+    geom()
     print("grab2", win.grabWindow().save(str(out / "info-compact-data.png")), flush=True)
     qapp.quit()
 QTimer.singleShot(2500, s1)

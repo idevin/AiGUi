@@ -40,6 +40,10 @@ ColumnLayout {
         property int valueSize: 17
         property alias extra: extraHolder.data
         Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.alignment: Qt.AlignTop
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
         implicitHeight: col.implicitHeight + 22
         Panel { kind: "tile"; anchors.fill: parent }
         ColumnLayout {
