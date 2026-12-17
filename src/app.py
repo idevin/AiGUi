@@ -22,6 +22,7 @@ import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
+import doc_reader  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
@@ -447,6 +448,14 @@ def _classify_attachment(path: Path):
         return "image"
     if ext in TEXT_EXTS or path.name.lower() in TEXT_NAMES:
         return "text"
+    if doc_reader.format_of(path) == "document":
+        return "text"
+    # Any other non-binary file (unknown extension or none) is read as plain text.
+    try:
+        if path.is_file() and not doc_reader.is_binary_data(path.open("rb").read(8192)):
+            return "text"
+    except OSError:
+        pass
     return None
 
 
@@ -505,13 +514,13 @@ def apply_folder_limits(files):
 
 
 def _read_text_snippet(path, limit=FOLDER_TEXT_PER_FILE):
+    """Text of an attached file or document (PDF, DOCX, ...), cut to about limit bytes."""
     try:
-        data = Path(path).read_bytes()
+        return doc_reader.read_snippet(path, limit)
+    except doc_reader.DocReadError as e:
+        return f"[could not read: {e}]", False
     except OSError as e:
         return f"[could not read: {e}]", False
-    truncated = len(data) > limit
-    text = data[:limit].decode("utf-8", errors="replace")
-    return text, truncated
 
 
 def folder_context_text(card):
@@ -2424,15 +2433,22 @@ class Backend(QObject):
                     card = j["card"]
                     src = Path(card.get("path") or "")
                     try:
-                        content = src.read_text(encoding="utf-8", errors="replace")
+                        content = doc_reader.extract_text(src)
+                    except doc_reader.DocReadError as e:
+                        outputs.append(f"**{card.get('file') or src.name}**: {e}")
+                        notes.append(f"{src.name}: {e}")
+                        continue
                     except OSError as e:
                         raise RuntimeError(f"could not read {src.name}: {e}")
+                    if not content.strip():
+                        outputs.append(f"**{card.get('file') or src.name}**: the file contains no text.")
+                        continue
                     limit = 120_000
                     cut = len(content) > limit
                     content = content[:limit]
                     translated = plug_translator.translate_long(content, lang, model, cancelled=cancel.is_set)
                     code = plug_translator.LANG_CODES.get(lang, lang.lower()[:2])
-                    dest = src.with_name(f"{src.stem}.{code}{src.suffix}")
+                    dest = doc_reader.translated_path(src, code)
                     saved = ""
                     try:
                         dest.write_text(translated, encoding="utf-8")
@@ -2528,7 +2544,7 @@ class Backend(QObject):
             return self.attachAudio(url)
         if kind in ("text", "image"):
             return self.attachFile(url)
-        self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
+        self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images or audio.")
         return False
 
     @Slot(str, result=bool)
@@ -2541,14 +2557,15 @@ class Backend(QObject):
         p = Path(path)
         kind = _classify_attachment(p)
         if kind not in ("text", "image"):
-            self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
-            return False
-        if kind == "text" and _looks_binary(p):
-            self.errorOccurred.emit("Unsupported file. Attach text, code, images or audio.")
+            self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images or audio.")
             return False
         content, truncated = ("", False)
         if kind == "text":
-            content, truncated = _read_text_snippet(p)
+            try:
+                content, truncated = doc_reader.read_snippet(p, FOLDER_TEXT_PER_FILE)
+            except doc_reader.DocReadError as e:
+                self.errorOccurred.emit(f"Could not read {p.name}: {e}")
+                return False
         self._ensure_chat()
         uid = uuid.uuid4().hex[:10]
         card = {

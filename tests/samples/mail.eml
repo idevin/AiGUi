@@ -1,0 +1,23 @@
+From: alice@example.com
+To: bob@example.com
+Subject: Meeting tomorrow
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============4436077674233770238=="
+
+--===============4436077674233770238==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hi Bob,
+Can we meet at noon?
+Alice
+
+--===============4436077674233770238==
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="data.bin"
+MIME-Version: 1.0
+
+eA==
+
+--===============4436077674233770238==--
