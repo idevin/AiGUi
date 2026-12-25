@@ -170,12 +170,49 @@ QQC2.Popup {
         }
         Component {
             id: boolC
-            AppSwitch {
+            // The switch keeps its natural width; help text lives on a small "?" icon right beside it,
+            // so hovering the empty space of the row never shows a tooltip.
+            RowLayout {
                 readonly property var f: parent && parent.field ? parent.field : ({ value: false })
-                checked: !!f.value
-                onToggled: backend.setPluginSetting(pop.pluginId, f.key, checked)
-                QQC2.ToolTip.visible: hovered && !!f.help
-                QQC2.ToolTip.text: f.help || ""
+                spacing: 8
+                AppSwitch {
+                    id: boolSwitch
+                    Layout.fillWidth: false
+                    implicitWidth: implicitContentWidth + leftPadding + rightPadding
+                    checked: !!parent.f.value
+                    onToggled: backend.setPluginSetting(pop.pluginId, parent.f.key, checked)
+                }
+                Rectangle {
+                    id: helpIcon
+                    objectName: "settingHelpIcon"
+                    visible: !!parent.f.help
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: 9
+                    color: helpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                    border.width: 1
+                    border.color: helpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(1, 1, 1, 0.16)
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                    Behavior on border.color { ColorAnimation { duration: 140 } }
+                    QQC2.Label {
+                        anchors.centerIn: parent
+                        text: "?"
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        opacity: helpMouse.containsMouse ? 0.95 : 0.6
+                    }
+                    MouseArea {
+                        id: helpMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.WhatsThisCursor
+                    }
+                    QQC2.ToolTip.visible: helpMouse.containsMouse
+                    QQC2.ToolTip.delay: 300
+                    QQC2.ToolTip.text: parent.f.help || ""
+                }
+                Item { Layout.fillWidth: true }
             }
         }
         Component {
