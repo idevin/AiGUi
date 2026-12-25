@@ -32,13 +32,21 @@ class CatalogTests(unittest.TestCase):
 
     def test_plugin_settings(self):
         keys = [s["key"] for s in pm.MusicPlugin.settings]
-        self.assertEqual(keys, ["model", "style", "strength", "duration", "format", "enhance"])
+        self.assertEqual(keys, ["model", "strength", "duration", "format", "enhance"])
+        self.assertNotIn("style", keys)
         enh = next(s for s in pm.MusicPlugin.settings if s["key"] == "enhance")
         self.assertTrue(enh["default"])
         self.assertFalse(pm.MusicPlugin.default_enabled)
-        styles = [c["label"] for c in next(s for s in pm.MusicPlugin.settings if s["key"] == "style")["choices"]]
-        self.assertEqual(styles, ["Default", "Synthwave", "Drum & Bass", "Lo-Fi", "8-Bit Chiptune", "Rock",
-                                  "Acoustic", "Cinematic"])
+
+
+    def test_stale_style_setting_is_ignored(self):
+        plugin = pm.MusicPlugin(None, {"style": "synthwave"})
+        self.assertIsNone(plugin.get("style"))
+        src = (Path(__file__).resolve().parent.parent / "src" / "app.py").read_text(encoding="utf-8")
+        start = src.index("def _maybe_music_turn")
+        body = src[start:src.index("\n    def ", start + 10)]
+        self.assertNotIn('p.get("style")', body)
+        self.assertIn('style = plug_music.detect_style(text) or "default"', body)
 
 
 class WorkflowTests(unittest.TestCase):

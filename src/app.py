@@ -3043,7 +3043,9 @@ class Backend(QObject):
             return False
         p = self._plugins.get("music")
         model = self._music_model()
-        style = plug_music.detect_style(text) or p.get("style") or "default"
+        # No Style setting any more: the style comes only from the prompt (and the prompt enhancer).
+        # A stale "style" left in saved settings is ignored.
+        style = plug_music.detect_style(text) or "default"
         try:
             seconds = float(p.get("duration") or 30)
         except (TypeError, ValueError):

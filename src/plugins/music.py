@@ -110,8 +110,6 @@ class MusicPlugin(Plugin):
     settings = (
         {"key": "model", "label": "Model", "type": "choice", "default": mg.DEFAULT_MODEL,
          "choices": [{"value": k, "label": v["label"]} for k, v in mg.MODELS.items()]},
-        {"key": "style", "label": "Style", "type": "choice", "default": "default",
-         "choices": [{"value": k, "label": v["label"]} for k, v in mg.STYLES.items()]},
         {"key": "strength", "label": "Remix strength", "type": "choice", "default": "0.55",
          "choices": [{"value": v, "label": lab} for v, lab in mg.STRENGTHS]},
         {"key": "duration", "label": "Duration", "type": "choice", "default": "30",
