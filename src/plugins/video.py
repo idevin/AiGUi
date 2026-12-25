@@ -215,8 +215,6 @@ class VideoPlugin(Plugin):
     settings = (
         {"key": "model", "label": "Model", "type": "choice", "default": vg.DEFAULT_MODEL,
          "choices": [{"value": k, "label": v["label"]} for k, v in vg.MODELS.items()]},
-        {"key": "style", "label": "Style", "type": "choice", "default": "default",
-         "choices": [{"value": k, "label": v["label"]} for k, v in vg.STYLES.items()]},
         {"key": "duration", "label": "Duration", "type": "choice", "default": "3",
          "choices": [{"value": d, "label": f"{d} s"} for d in vg.DURATIONS]},
         {"key": "strength", "label": "Restyle strength", "type": "choice", "default": "0.6",

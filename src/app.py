@@ -3634,7 +3634,9 @@ class Backend(QObject):
             return False
         p = self._plugins.get("video")
         model = self._video_model()
-        style = plug_video.detect_style(text) or p.get("style") or "default"
+        # No Style setting any more: the style comes only from the prompt text (and the prompt enhancer).
+        # A stale "style" left in saved settings is ignored.
+        style = plug_video.detect_style(text) or "default"
         seconds = float(p.get("duration") or 3)
         asked = plug_video.parse_duration(text)
         if asked and not plug_video.is_edit_request(text, bool(videos)):
