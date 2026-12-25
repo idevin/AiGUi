@@ -39,7 +39,26 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 APP_ID = "ollama-kde"
 APP_NAME = "Ollama Chat"
 HERE = Path(__file__).resolve().parent
-ICON = next((p for p in (HERE / "ollama-kde.svg", HERE.parent / "data" / "ollama-kde.svg") if p.exists()), HERE / "ollama-kde.svg")
+# App icon #13 (neon brain squircle). PNG first; the old SVG names are only a fallback for stale installs.
+ICON = next((p for p in (HERE / "ollama-kde.png", HERE.parent / "data" / "ollama-kde.png",
+                        HERE / "ollama-kde.svg", HERE.parent / "data" / "ollama-kde.svg") if p.exists()),
+            HERE / "ollama-kde.png")
+ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
+
+
+def app_icon():
+    """Window / tray icon: multi-size hicolor PNGs bundled with the app, else the single PNG/SVG file."""
+    icon = QIcon()
+    for base in (HERE / "icons" / "hicolor", HERE.parent / "data" / "icons" / "hicolor"):
+        found = False
+        for s in ICON_SIZES:
+            f = base / f"{s}x{s}" / "apps" / "ollama-kde.png"
+            if f.exists():
+                icon.addFile(str(f))
+                found = True
+        if found:
+            return icon
+    return QIcon(str(ICON))
 PLUS_ICON = next((p for p in (
     HERE / "icons" / "new-chat-plus.svg",
     HERE.parent / "data" / "icons" / "new-chat-plus.svg",
@@ -712,7 +731,7 @@ def setup_tray(app, backend, window):
     try:
         if os.environ.get("QT_QPA_PLATFORM", "") == "offscreen" or not QSystemTrayIcon.isSystemTrayAvailable():
             return None
-        tray = QSystemTrayIcon(QIcon.fromTheme(APP_ID, QIcon(str(ICON))), app)
+        tray = QSystemTrayIcon(QIcon.fromTheme(APP_ID, app_icon()), app)
         tray.setToolTip("AiGUi")
         menu = QMenu()
         show_action = QAction("Show AiGUi", menu)
@@ -5094,7 +5113,7 @@ def main():
     app.setOrganizationName("local")
     app.setApplicationDisplayName(APP_NAME)
     app.setDesktopFileName(APP_ID)
-    app.setWindowIcon(QIcon.fromTheme(APP_ID, QIcon(str(ICON))))
+    app.setWindowIcon(QIcon.fromTheme(APP_ID, app_icon()))
     # The UI ships in English only. Translations (i18n/ollama-kde_<lang>.qm) are not
     # selected automatically; OLLAMA_KDE_LANG=<lang> loads one for testing a translation.
     lang = os.environ.get("OLLAMA_KDE_LANG", "").strip()
