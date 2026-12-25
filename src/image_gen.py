@@ -230,8 +230,18 @@ def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=45):
         ],
     }
     try:
-        data = _http_json("POST", ollama + "/api/chat", body, timeout=timeout)
-        text = ((data.get("message") or {}).get("content") or "").strip()
+        import prompt_enhancer as pe
+        try:
+            data = _http_json("POST", ollama + "/api/chat", body, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace")
+            if "think" not in msg.lower():
+                raise
+            body.pop("think", None)  # older Ollama/model without the think option
+            data = _http_json("POST", ollama + "/api/chat", body, timeout=timeout)
+        # Never use message.thinking. Drop reasoning (including "</think>" without "<think>");
+        # if only reasoning is left, fall back to the user's original prompt.
+        text = pe.clean_enhanced((data.get("message") or {}).get("content") or "", "prompt")
         text = text.strip("\"'` \n")
         if text and len(text) >= 8:
             return text, True

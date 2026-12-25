@@ -22,6 +22,7 @@ from pathlib import Path
 
 import image_gen as ig
 import model_download as md
+import prompt_enhancer as pe
 
 COMFY_URL = ig.DEFAULT_URL
 COMFY_DIR = Path(os.environ.get("AIGUI_COMFY_DIR") or (Path.home() / "AIGUI" / "ComfyUI"))
@@ -572,10 +573,11 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
                     return prompt, False
                 pieces.append((part.get("message") or {}).get("content") or "")
         text = "".join(pieces)
-        import re as _re
-        text = _re.sub(r"<think>.*?</think>", "", text, flags=_re.S).strip()
+        # Never use message.thinking. Drop reasoning (including "</think>" without "<think>");
+        # if only reasoning is left, fall back to the user's original request.
+        text = pe.clean_enhanced(text, "prompt")
         text = text.strip("\"'` \n")
-        text = _re.sub(r"^(?:final prompt|prompt)\s*:\s*", "", text, flags=_re.I).strip()
+        text = re.sub(r"^(?:final prompt|prompt)\s*:\s*", "", text, flags=re.I).strip()
         if len(text) >= 8:
             return text, True
     except VideoCancelled:

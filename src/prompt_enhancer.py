@@ -59,8 +59,90 @@ def build_messages(draft):
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
 
+# Reasoning models (qwen3, qwen3.5) sometimes write their reasoning into message.content even when
+# "think": false was requested, and close it with "</think>" without an opening "<think>".
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+_THINK_CLOSE = re.compile(r"</think>", re.I)
+_THINK_OPEN = re.compile(r"<think>.*\Z", re.S | re.I)
+
+_REASONING_START = re.compile(
+    r"^(?:hmm+|okay|ok|alright|well|so|let me|let's|i need|i should|i will|i'll|i think|first,? (?:i|we)|"
+    r"the user|user (?:request|wants|asks)|we are given|we need|the request|analy[sz]ing|analysis)\b",
+    re.I)
+_REASONING_ANY = re.compile(
+    r"\b(?:the user (?:is asking|wants|asked|wrote|says|did not|didn't)|user request|let me (?:break|think|check|count)|"
+    r"i need to (?:follow|remember|make sure)|follow (?:all )?the rules|the rules say|word count|rules:)\b",
+    re.I)
+_ANSWER_LABEL = re.compile(
+    r"(?:^|\n)\s*(?:\*\*)?(?:final (?:output|prompt|answer|tags)|here (?:is|are) the (?:final )?(?:prompt|tags)|"
+    r"output|enhanced prompt|improved prompt|music prompt|tags|prompt)\s*(?:\*\*)?\s*:\s*(?:\*\*)?\s*",
+    re.I)
+
+
+def strip_thinking(text):
+    """Remove model reasoning: <think>...</think>, orphan </think> (keep what follows), unclosed <think>."""
+    text = _THINK_BLOCK.sub("", text or "")
+    if _THINK_CLOSE.search(text):
+        text = _THINK_CLOSE.split(text)[-1]
+    text = _THINK_OPEN.sub("", text)
+    return text.strip()
+
+
+def looks_like_reasoning(text):
+    """True when text reads like a model talking about the task instead of the answer."""
+    t = (text or "").strip().strip("\"'`*_ ")
+    if not t:
+        return False
+    if _REASONING_START.search(t):
+        return True
+    return bool(_REASONING_ANY.search(t))
+
+
+def strip_fences(text):
+    t = (text or "").strip()
+    m = re.fullmatch(r"```[\w-]*\s*\n?(.*?)\n?```", t, flags=re.S)
+    if m:
+        t = m.group(1).strip()
+    return t
+
+
+def answer_after_reasoning(text):
+    """If text is reasoning followed by a labelled answer, return the answer; otherwise ''."""
+    last = None
+    for m in _ANSWER_LABEL.finditer(text or ""):
+        last = m
+    if last is None:
+        return ""
+    tail = text[last.end():].strip()
+    # Stop at a blank line followed by more commentary.
+    tail = re.split(r"\n\s*\n", tail, maxsplit=1)[0].strip()
+    return tail
+
+
+def clean_enhanced(text, kind="prompt"):
+    """Return the clean answer from an enhancer reply, or '' when only reasoning is left.
+
+    kind: "tags" for comma-separated music tags, "prompt" for free-form prompts.
+    Never returns reasoning text; callers fall back to the user's original prompt on ''.
+    """
+    t = strip_fences(strip_thinking(text))
+    if looks_like_reasoning(t):
+        tail = answer_after_reasoning(t)
+        if not tail and kind == "tags":
+            # Last non-empty line that is a comma-separated tag list.
+            for line in reversed([ln.strip() for ln in t.splitlines() if ln.strip()]):
+                cand = line.strip("\"'`*_ ")
+                if cand.count(",") >= 2 and not looks_like_reasoning(cand) and len(cand.split()) <= 60:
+                    tail = cand
+                    break
+        if not tail or looks_like_reasoning(tail):
+            return ""
+        t = strip_fences(tail)
+    return t.strip()
+
+
 def clean_result(text):
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = clean_enhanced(text, "prompt")
     if len(text) >= 2 and text[0] in "\"'«“" and text[-1] in "\"'»”":
         text = text[1:-1].strip()
     text = re.sub(r"^(?:improved|enhanced|rewritten)?\s*(?:prompt|промпт|улучшенный промпт)\s*:\s*", "", text, flags=re.I)

@@ -73,6 +73,13 @@ class EnhancerTests(unittest.TestCase):
         self.assertEqual(pe.clean_result('<think>x</think>"Improved prompt: Do it"'), "Do it")
         self.assertEqual(pe.clean_result("«Сделай план»"), "Сделай план")
 
+    def test_clean_result_strips_reasoning(self):
+        answer = "Напиши план поездки в Камбоджу на 5 дней."
+        self.assertEqual(pe.clean_result("Хорошо, пользователь хочет план.</think>\n\n" + answer), answer)
+        self.assertEqual(pe.clean_result(answer + "<think>dangling reasoning"), answer)
+        self.assertEqual(pe.clean_result("<think>only reasoning"), "")
+        self.assertEqual(pe.clean_result("Hmm, the user wants a travel plan. Let me think about it."), "")
+
     def test_enhance_russian_stays_russian(self):
         Chat.reply = "Напиши план поездки в Камбоджу на 5 дней: маршрут по дням, бюджет и транспорт."
         out = pe.enhance("план поездки в камбоджу", "m", base=self.base)

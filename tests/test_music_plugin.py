@@ -86,6 +86,8 @@ class WorkflowTests(unittest.TestCase):
 
 class Chat(BaseHTTPRequestHandler):
     reply = "synthwave, retrowave, 100 bpm, nostalgic, analog synthesizers, gated reverb drums, pulsing synth bass, instrumental, no vocals, warm 80s mix"
+    thinking = ""
+    reject_think = False
     delay = 0.0
     seen = []
 
@@ -94,7 +96,15 @@ class Chat(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        Chat.seen.append(json.loads(self.rfile.read(n) or b"{}"))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        Chat.seen.append(body)
+        if Chat.reject_think and "think" in body:
+            msg = b'{"error":"\"m\" does not support thinking"}'
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+            return
         self.send_response(200)
         self.end_headers()
         words = Chat.reply.split(" ")
@@ -102,8 +112,10 @@ class Chat(BaseHTTPRequestHandler):
             for i, w in enumerate(words):
                 if Chat.delay:
                     time.sleep(Chat.delay)
-                self.wfile.write((json.dumps({"message": {"content": w + (" " if i < len(words) - 1 else "")},
-                                              "done": i == len(words) - 1}) + "\n").encode())
+                msg = {"content": w + (" " if i < len(words) - 1 else "")}
+                if i == 0 and Chat.thinking:
+                    self.wfile.write((json.dumps({"message": {"content": "", "thinking": Chat.thinking}}) + "\n").encode())
+                self.wfile.write((json.dumps({"message": msg, "done": i == len(words) - 1}) + "\n").encode())
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -123,6 +135,10 @@ class EnhanceTests(unittest.TestCase):
     def setUp(self):
         Chat.delay = 0.0
         Chat.seen = []
+        Chat.thinking = ""
+        Chat.reject_think = False
+        Chat.reply = ("synthwave, retrowave, 100 bpm, nostalgic, analog synthesizers, gated reverb drums, "
+                      "pulsing synth bass, instrumental, no vocals, warm 80s mix")
 
     def test_system_is_music_specific(self):
         s = mg.ENHANCE_SYSTEM
@@ -639,6 +655,92 @@ class ComfyValidationTests(unittest.TestCase):
                 enc = next(n for n in wf.values() if n["class_type"] == "TextEncodeAceStepAudio1.5")
                 self.assertEqual(enc["inputs"]["clip"], ["2", 0])
                 self.assertIs(enc["inputs"]["generate_audio_codes"], False)
+
+
+class ReasoningLeakTests(unittest.TestCase):
+    """qwen3 wrote its reasoning into message.content and closed it with "</think>" (no "<think>"),
+    so the old cleaner kept the reasoning and the music tags became "Hmm, the user is asking..."."""
+
+    LEAK = ("Hmm, the user is asking for a remix of an attached track in the gabber style. I need to remember "
+            "the rules: remove any chat filler, keep it to English tags, and follow all the formatting constraints")
+    TAGS = "gabber, 150 BPM, intense high-energy, distorted kick drums, aggressive synth leads, instrumental, no vocals"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Chat)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        Chat.delay = 0.0
+        Chat.seen = []
+        Chat.thinking = ""
+        Chat.reject_think = False
+
+    def enhance(self, reply, thinking="", prompt="сделай ремикс на ту песню в стиле gabber"):
+        Chat.reply = reply
+        Chat.thinking = thinking
+        return mg.enhance_prompt(prompt, "default", "qwen3:30b-a3b", mode="remix", ollama=self.base)
+
+    def test_think_false_is_sent(self):
+        self.enhance(self.TAGS)
+        self.assertIs(Chat.seen[-1]["think"], False)
+
+    def test_retries_without_think_when_unsupported(self):
+        Chat.reject_think = True
+        out, ok = self.enhance(self.TAGS)
+        self.assertTrue(ok)
+        self.assertEqual(out, self.TAGS)
+        self.assertEqual(len(Chat.seen), 2)
+        self.assertIn("think", Chat.seen[0])
+        self.assertNotIn("think", Chat.seen[1])
+
+    def test_orphan_closing_think_keeps_only_tags(self):
+        out, ok = self.enhance("Hmm, the user wants a remix. Let me think.\n</think>\n\n" + self.TAGS)
+        self.assertTrue(ok)
+        self.assertEqual(out, self.TAGS)
+
+    def test_think_block_and_unclosed_think_stripped(self):
+        import prompt_enhancer as pe
+        self.assertEqual(pe.strip_thinking("<think>plan</think>lofi, piano"), "lofi, piano")
+        self.assertEqual(pe.strip_thinking("lofi, piano<think>plan without end"), "lofi, piano")
+        self.assertEqual(pe.strip_thinking("<think>only reasoning, no end"), "")
+        out, ok = self.enhance("<think>" + self.LEAK)
+        self.assertEqual((out, ok), ("сделай ремикс на ту песню в стиле gabber", False))
+
+    def test_reasoning_only_falls_back_to_original(self):
+        out, ok = self.enhance(self.LEAK)
+        self.assertEqual((out, ok), ("сделай ремикс на ту песню в стиле gabber", False))
+        self.assertNotIn("Hmm", out)
+
+    def test_empty_content_with_thinking_falls_back_and_never_leaks(self):
+        Chat.reply = ""
+        Chat.thinking = self.LEAK
+        out, ok = mg.enhance_prompt("gabber remix", "default", "qwen3:30b-a3b", mode="remix", ollama=self.base)
+        self.assertEqual((out, ok), ("gabber remix", False))
+
+    def test_reasoning_then_labelled_tags(self):
+        out, ok = self.enhance("Okay, let me break this down. The user wants gabber.\n\nFinal output: " + self.TAGS)
+        self.assertTrue(ok)
+        self.assertEqual(out, self.TAGS)
+
+    def test_fences_quotes_and_labels_removed(self):
+        for reply in ("```\n" + self.TAGS + "\n```", '"' + self.TAGS + '"', "Tags: " + self.TAGS):
+            with self.subTest(reply=reply):
+                out, ok = self.enhance(reply)
+                self.assertTrue(ok)
+                self.assertEqual(out, self.TAGS)
+
+    def test_clean_tags_pass_through(self):
+        out, ok = self.enhance(self.TAGS)
+        self.assertEqual((out, ok), (self.TAGS, True))
+        out, ok = self.enhance("lo-fi hip hop, 80 BPM, mellow, jazzy piano, vinyl crackle, instrumental")
+        self.assertTrue(ok)
+        self.assertTrue(out.startswith("lo-fi hip hop"))
 
 
 if __name__ == "__main__":
