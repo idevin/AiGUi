@@ -25,6 +25,7 @@ import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
 import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
+import prompt_enhancer as pe  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
@@ -81,6 +82,10 @@ THINK_ICON = next((p for p in (
     HERE / "icons" / "think-bulb.svg",
     HERE.parent / "data" / "icons" / "think-bulb.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "think-bulb.svg")
+ENHANCE_ICON = next((p for p in (
+    HERE / "icons" / "enhance-prompt.svg",
+    HERE.parent / "data" / "icons" / "enhance-prompt.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "enhance-prompt.svg")
 RETRY_ICON = next((p for p in (
     HERE / "icons" / "retry-anime.svg",
     HERE.parent / "data" / "icons" / "retry-anime.svg",
@@ -343,6 +348,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
     ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
+    ctx.setContextProperty("enhanceIconPath", QUrl.fromLocalFile(str(ENHANCE_ICON)))
     ctx.setContextProperty("archiveMenuIconPath", QUrl.fromLocalFile(str(ARCHIVE_MENU_ICON)))
     ctx.setContextProperty("unarchiveMenuIconPath", QUrl.fromLocalFile(str(UNARCHIVE_MENU_ICON)))
     ctx.setContextProperty("deleteMenuIconPath", QUrl.fromLocalFile(str(DELETE_MENU_ICON)))
@@ -383,6 +389,7 @@ class Worker(QObject):
     videoDone = Signal(str, object)
     videoFailed = Signal(str, str)
     videoDownload = Signal(object)
+    enhanceDone = Signal(int, bool, str, str)  # token, ok, text, error
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
     indexDone = Signal(str, object)
     indexFailed = Signal(str, str)
@@ -760,6 +767,11 @@ class Backend(QObject):
         self.worker.videoFailed.connect(self._on_video_failed)
         self.worker.videoDownload.connect(self._on_video_download)
         self._video_cancel = None
+        self.worker.enhanceDone.connect(self._on_enhance_done)
+        self._enhance_cancel = None
+        self._enhance_token = 0
+        self._enhancing = False
+        self._revert = pe.RevertState()
         self._video_downloader = vg.Downloader(on_change=lambda snap: self.worker.videoDownload.emit(snap))
         self._image_model = "flux-schnell"
         self._image_size = "1024"
@@ -2186,6 +2198,8 @@ class Backend(QObject):
     @Slot()
     def stop(self):
         """Stop whatever is running in this chat: chat generation, tools, translation, image generation."""
+        if getattr(self, "_enhancing", False):
+            self.cancelEnhance()
         if self._translate_cancel is not None:
             self._translate_cancel.set()
             plug_translator.abort_active_requests()
@@ -2664,6 +2678,88 @@ class Backend(QObject):
     def _on_video_failed(self, uid, err):
         self._finish_video(uid, None, err)
 
+
+    # ---------- composer: enhance prompt ----------
+    enhanceChanged = Signal()
+    enhanceFinished = Signal(bool, str, str)  # ok, text, error (text empty when cancelled)
+
+    def _get_enhancing(self):
+        return bool(self._enhancing)
+    enhancing = Property(bool, _get_enhancing, notify=enhanceChanged)
+
+    def _get_can_revert(self):
+        return bool(self._revert.available)
+    canRevertEnhance = Property(bool, _get_can_revert, notify=enhanceChanged)
+
+    @Slot(str)
+    def enhancePrompt(self, text):
+        draft = text or ""
+        if self._enhancing or not draft.strip():
+            return
+        self._enhance_token += 1
+        token = self._enhance_token
+        cancel = threading.Event()
+        self._enhance_cancel = cancel
+        self._enhancing = True
+        self._enhance_draft = draft
+        self.enhanceChanged.emit()
+        model = self._current_model
+        w = self.worker
+
+        def job():
+            try:
+                out = pe.enhance(draft, model, cancel=cancel)
+                w.enhanceDone.emit(token, True, out, "")
+            except pe.EnhanceCancelled:
+                w.enhanceDone.emit(token, False, "", "cancelled")
+            except Exception as e:
+                w.enhanceDone.emit(token, False, "", str(e) or e.__class__.__name__)
+        threading.Thread(target=job, daemon=True, name="enhance-prompt").start()
+
+    @Slot()
+    def cancelEnhance(self):
+        if not self._enhancing:
+            return
+        if self._enhance_cancel is not None:
+            self._enhance_cancel.set()
+        pe.abort_active()
+        self._enhance_token += 1
+        self._enhancing = False
+        self._enhance_cancel = None
+        self.enhanceChanged.emit()
+        self.enhanceFinished.emit(False, "", "")
+
+    def _on_enhance_done(self, token, ok, text, err):
+        if token != self._enhance_token or not self._enhancing:
+            return
+        self._enhancing = False
+        self._enhance_cancel = None
+        if ok:
+            self._revert.set(self._enhance_draft, text)
+        self.enhanceChanged.emit()
+        if err == "cancelled":
+            self.enhanceFinished.emit(False, "", "")
+        else:
+            self.enhanceFinished.emit(bool(ok), text if ok else "", "" if ok else (err or "Could not enhance the prompt"))
+
+    @Slot(str)
+    def composerTextChanged(self, text):
+        if self._revert.available:
+            self._revert.text_changed(text or "")
+            if not self._revert.available:
+                self.enhanceChanged.emit()
+
+    @Slot(result=str)
+    def revertEnhancedPrompt(self):
+        text = self._revert.revert()
+        self.enhanceChanged.emit()
+        return text if text is not None else ""
+
+    @Slot()
+    def clearEnhanceRevert(self):
+        if self._revert.available:
+            self._revert.clear()
+            self.enhanceChanged.emit()
 
     # ---------- plugins (skills) ----------
     def _get_plugins(self):

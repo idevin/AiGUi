@@ -56,6 +56,9 @@ QQC2.Popup {
     contentItem: ColumnLayout {
         spacing: 12
         visible: pop.p !== null
+        // Never grow past the popup background: long status lines elide instead.
+        implicitWidth: pop.availableWidth
+        width: pop.availableWidth
 
         RowLayout {
             Layout.fillWidth: true
@@ -71,6 +74,7 @@ QQC2.Popup {
             }
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 3
                 QQC2.Label {
                     text: pop.p ? pop.p.name : ""
@@ -80,6 +84,8 @@ QQC2.Popup {
                 }
                 RowLayout {
                     spacing: 6
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Rectangle {
                         Layout.preferredWidth: 7
                         Layout.preferredHeight: 7
@@ -91,6 +97,9 @@ QQC2.Popup {
                         text: pop.p ? (pop.p.enabled ? pop.p.status : qsTr("Off")) : ""
                         font: Theme.smallFont
                         opacity: 0.7
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
                     }
                 }
             }
@@ -131,6 +140,7 @@ QQC2.Popup {
                     }
                     Loader {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         sourceComponent: row.modelData.type === "choice" ? choiceC
                                        : row.modelData.type === "int" ? intC
                                        : row.modelData.type === "bool" ? boolC : textC
@@ -235,6 +245,8 @@ QQC2.Popup {
             readonly property var dl: pop.p && pop.p.download ? pop.p.download : ({})
             Rectangle {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitWidth: 0
                 implicitHeight: dlCol.implicitHeight + 20
                 radius: 12
                 color: Qt.rgba(1, 1, 1, 0.04)
@@ -262,6 +274,7 @@ QQC2.Popup {
                             font: Theme.smallFont
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                         }
                         AppButton {
                             objectName: "videoDownloadCancel"

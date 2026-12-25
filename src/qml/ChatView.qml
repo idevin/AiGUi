@@ -31,10 +31,30 @@ Item {
         pendingId = cid
         switchAnim.restart()
     }
+    property bool applyingEnhanced: false
+    Connections {
+        target: backend
+        function onEnhanceFinished(ok, text, error) {
+            if (ok && text.length > 0) {
+                view.applyingEnhanced = true
+                input.text = text
+                view.applyingEnhanced = false
+                enhanceStatus.note = ""
+                input.forceActiveFocus()
+                input.cursorPosition = input.length
+            } else if (error.length > 0) {
+                enhanceStatus.note = error
+                enhanceNoteTimer.restart()
+            }
+        }
+    }
     function sendInput() {
         const t = input.text.trim()
         if (t.length === 0)
             return
+        if (backend.enhancing)
+            backend.cancelEnhance()
+        backend.clearEnhanceRevert()
         view.stick = true
         if (backend.busy)
             backend.mergeDuringGeneration(t)
@@ -259,6 +279,7 @@ Item {
                             placeholderText: qsTr("Type a message…  (Enter to send, Shift+Enter for a new line)")
                             focus: true
                             background: null
+                            onTextChanged: if (!view.applyingEnhanced) backend.composerTextChanged(text)
                             Keys.onPressed: (event) => {
                                 if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
                                     view.sendInput()
@@ -392,6 +413,85 @@ Item {
                                 view.stick = true
                                 backend.generateImage(t)
                                 input.text = ""
+                            }
+                        }
+                        AnimeIconButton {
+                            id: enhanceBtn
+                            objectName: "enhancePromptButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            buttonSize: 34
+                            glyphScale: 0.66
+                            iconSource: (typeof enhanceIconPath !== "undefined") ? enhanceIconPath : ""
+                            text: backend.enhancing ? qsTr("Cancel enhancing") : qsTr("Enhance prompt")
+                            enabled: backend.enhancing || (!backend.busy && input.text.trim().length > 0)
+                            opacity: enabled ? 1 : 0.4
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            onClicked: backend.enhancing ? backend.cancelEnhance() : backend.enhancePrompt(input.text)
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: parent.width - 4
+                                height: width
+                                radius: width / 2
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.accent
+                                visible: backend.enhancing
+                                opacity: 0.9
+                                RotationAnimator on rotation {
+                                    running: backend.enhancing
+                                    from: 0
+                                    to: 360
+                                    duration: 1100
+                                    loops: Animation.Infinite
+                                }
+                                // small gap in the ring, like a spinner
+                                Rectangle {
+                                    width: 6
+                                    height: 4
+                                    color: "#1b1b1e"
+                                    anchors.top: parent.top
+                                    anchors.topMargin: -2
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                }
+                            }
+                        }
+                        QQC2.Label {
+                            id: enhanceStatus
+                            objectName: "enhanceStatus"
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.leftMargin: 6
+                            font: Theme.smallFont
+                            opacity: 0.7
+                            visible: text.length > 0
+                            elide: Text.ElideRight
+                            Layout.maximumWidth: 260
+                            text: backend.enhancing ? qsTr("Enhancing prompt…") : enhanceStatus.note
+                            property string note: ""
+                            Timer {
+                                id: enhanceNoteTimer
+                                interval: 5000
+                                onTriggered: enhanceStatus.note = ""
+                            }
+                        }
+                        QQC2.ToolButton {
+                            id: revertEnhanceBtn
+                            objectName: "revertEnhanceButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            visible: backend.canRevertEnhance && !backend.enhancing
+                            text: qsTr("Revert")
+                            display: QQC2.AbstractButton.TextOnly
+                            font: Theme.smallFont
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: qsTr("Restore the original draft")
+                            onClicked: {
+                                const t = backend.revertEnhancedPrompt()
+                                if (t.length > 0) {
+                                    view.applyingEnhanced = true
+                                    input.text = t
+                                    view.applyingEnhanced = false
+                                }
+                                enhanceStatus.note = ""
+                                input.forceActiveFocus()
                             }
                         }
                         Item { Layout.fillWidth: true }
