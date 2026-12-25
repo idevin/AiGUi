@@ -169,8 +169,11 @@ Item {
             function startEdit() {
                 editArea.text = msg.msgText
                 editArea.cursorPosition = editArea.length
+                editEnhanceOriginal = ""
                 editArea.forceActiveFocus()
             }
+            property string editEnhanceOriginal: ""
+            property string editEnhanceNote: ""
             function submitEdit() {
                 if (!editSave.enabled)
                     return
@@ -199,19 +202,95 @@ Item {
                         wrapMode: TextEdit.Wrap
                         selectByMouse: true
                         color: Kirigami.Theme.highlightedTextColor
-                        selectionColor: Qt.darker(Theme.accent, 1.4)
+                        selectionColor: "#f4f4f8"
+                        selectedTextColor: "#141418"
                         placeholderTextColor: Qt.rgba(1, 1, 1, 0.45)
                         placeholderText: qsTr("Edit message…")
                         font: Theme.defaultFont
                         leftPadding: 10
-                        rightPadding: 10
+                        rightPadding: 44
                         topPadding: 8
                         bottomPadding: 8
-                        background: Rectangle {
-                            radius: 10
-                            color: Qt.rgba(0, 0, 0, 0.28)
-                            border.width: 1
-                            border.color: editArea.activeFocus ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
+                        background: Item {
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 10
+                                color: Qt.rgba(0, 0, 0, 0.28)
+                                border.width: 1
+                                border.color: editArea.activeFocus ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
+                            }
+                            AnimeIconButton {
+                                id: editEnhanceBtn
+                                objectName: "userEditEnhanceButton"
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.rightMargin: 5
+                                anchors.topMargin: 4
+                                buttonSize: 29
+                                glyphScale: 0.55
+                                subtle: true
+                                iconSource: (typeof enhanceIconPath !== "undefined") ? enhanceIconPath : ""
+                                readonly property bool enhancingThis: msg.editing && backend.editEnhancing
+                                text: enhancingThis ? qsTr("Cancel enhancing")
+                                      : (userBubble.editEnhanceOriginal.length > 0 && editArea.text !== userBubble.editEnhanceOriginal
+                                         ? qsTr("Revert") : qsTr("Enhance prompt"))
+                                enabled: enhancingThis || editArea.text.trim().length > 0
+                                opacity: enabled ? 1 : 0.4
+                                onClicked: {
+                                    if (enhancingThis) {
+                                        backend.cancelEditEnhance()
+                                    } else if (userBubble.editEnhanceOriginal.length > 0 && editArea.text !== userBubble.editEnhanceOriginal) {
+                                        editArea.text = userBubble.editEnhanceOriginal
+                                        userBubble.editEnhanceOriginal = ""
+                                        editArea.forceActiveFocus()
+                                    } else {
+                                        userBubble.editEnhanceOriginal = ""
+                                        backend.enhanceEditPrompt(editArea.text)
+                                    }
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 4
+                                    height: width
+                                    radius: width / 2
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: "#ffffff"
+                                    visible: editEnhanceBtn.enhancingThis
+                                    opacity: 0.9
+                                    RotationAnimator on rotation {
+                                        running: editEnhanceBtn.enhancingThis
+                                        from: 0
+                                        to: 360
+                                        duration: 1100
+                                        loops: Animation.Infinite
+                                    }
+                                    Rectangle {
+                                        width: 6
+                                        height: 4
+                                        color: "#8f212a"
+                                        anchors.top: parent.top
+                                        anchors.topMargin: -2
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                    }
+                                }
+                            }
+                        }
+                        Connections {
+                            target: backend
+                            function onEditEnhanceFinished(ok, text, error) {
+                                if (!msg.editing)
+                                    return
+                                if (ok && text.length > 0) {
+                                    userBubble.editEnhanceOriginal = editArea.text
+                                    editArea.text = text
+                                    editArea.cursorPosition = editArea.length
+                                    userBubble.editEnhanceNote = ""
+                                } else if (error.length > 0) {
+                                    userBubble.editEnhanceNote = error
+                                }
+                                editArea.forceActiveFocus()
+                            }
                         }
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape) {
@@ -231,12 +310,14 @@ Item {
                     QQC2.Label {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: qsTr("Enter to save and resend, Esc to cancel")
+                        text: userBubble.editEnhanceNote
+                        visible: text.length > 0
                         font: Theme.smallFont
                         color: Kirigami.Theme.highlightedTextColor
-                        opacity: 0.6
+                        opacity: 0.7
                         elide: Text.ElideRight
                     }
+                    Item { Layout.fillWidth: userBubble.editEnhanceNote.length > 0 ? 0 : 1 }
                     AppButton {
                         id: editCancel
                         objectName: "userEditCancel"

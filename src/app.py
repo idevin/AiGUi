@@ -426,6 +426,7 @@ class Worker(QObject):
     musicFailed = Signal(str, str)
     musicDownload = Signal(object)
     enhanceDone = Signal(int, bool, str, str)  # token, ok, text, error
+    editEnhanceDone = Signal(int, bool, str, str)  # token, ok, text, error (inline message editor)
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
     indexDone = Signal(str, object)
     indexFailed = Signal(str, str)
@@ -861,6 +862,10 @@ class Backend(QObject):
         self._music_downloader = mg.Downloader(on_change=lambda snap: self.worker.musicDownload.emit(snap))
         self._video_cancel = None
         self.worker.enhanceDone.connect(self._on_enhance_done)
+        self.worker.editEnhanceDone.connect(self._on_edit_enhance_done)
+        self._edit_enhancing = False
+        self._edit_enhance_token = 0
+        self._edit_enhance_cancel = None
         self._enhance_cancel = None
         self._enhance_token = 0
         self._enhancing = False
@@ -1329,6 +1334,8 @@ class Backend(QObject):
     previewUserMenu = Property(bool, _get_preview_user_menu, _set_preview_user_menu, notify=previewUserMenuChanged)
 
     editingMessageIndexChanged = Signal()
+    editEnhanceChanged = Signal()
+    editEnhanceFinished = Signal(bool, str, str)  # ok, text, error (inline message editor)
     previewUserEditChanged = Signal()
 
     def _get_editing_index(self):
@@ -1338,6 +1345,8 @@ class Backend(QObject):
         i = int(i)
         if i != self._editing_index:
             self._editing_index = i
+            if i < 0:
+                self.cancelEditEnhance()
             self.editingMessageIndexChanged.emit()
 
     editingMessageIndex = Property(int, _get_editing_index, notify=editingMessageIndexChanged)
@@ -1377,6 +1386,62 @@ class Backend(QObject):
     @Slot()
     def cancelEditMessage(self):
         self._set_editing_index(-1)
+
+    # ---------- inline editor: enhance the edited text ----------
+    def _get_edit_enhancing(self):
+        return bool(self._edit_enhancing)
+    editEnhancing = Property(bool, _get_edit_enhancing, notify=editEnhanceChanged)
+
+    @Slot(str)
+    def enhanceEditPrompt(self, text):
+        """Enhance the text in the inline message editor; result goes to editEnhanceFinished, not the composer."""
+        draft = text or ""
+        if self._edit_enhancing or not draft.strip() or self._editing_index < 0:
+            return
+        self._edit_enhance_token += 1
+        token = self._edit_enhance_token
+        cancel = threading.Event()
+        self._edit_enhance_cancel = cancel
+        self._edit_enhancing = True
+        self.editEnhanceChanged.emit()
+        model = self._current_model
+        w = self.worker
+
+        def job():
+            try:
+                out = pe.enhance(draft, model, cancel=cancel)
+                w.editEnhanceDone.emit(token, True, out, "")
+            except pe.EnhanceCancelled:
+                w.editEnhanceDone.emit(token, False, "", "cancelled")
+            except Exception as e:
+                w.editEnhanceDone.emit(token, False, "", str(e) or e.__class__.__name__)
+        threading.Thread(target=job, daemon=True, name="enhance-edit-prompt").start()
+
+    @Slot()
+    def cancelEditEnhance(self):
+        if not self._edit_enhancing:
+            return
+        if self._edit_enhance_cancel is not None:
+            self._edit_enhance_cancel.set()
+        # abort_active() closes every enhancer request, so only use it when the composer enhancer is idle.
+        if not self._enhancing:
+            pe.abort_active()
+        self._edit_enhance_token += 1
+        self._edit_enhancing = False
+        self._edit_enhance_cancel = None
+        self.editEnhanceChanged.emit()
+        self.editEnhanceFinished.emit(False, "", "")
+
+    def _on_edit_enhance_done(self, token, ok, text, err):
+        if token != self._edit_enhance_token or not self._edit_enhancing:
+            return
+        self._edit_enhancing = False
+        self._edit_enhance_cancel = None
+        self.editEnhanceChanged.emit()
+        if self._editing_index < 0 or err == "cancelled":
+            self.editEnhanceFinished.emit(False, "", "")
+        else:
+            self.editEnhanceFinished.emit(bool(ok), text if ok else "", "" if ok else (err or "Could not enhance the prompt"))
 
     @Slot(int, str, result=bool)
     def editAndResendMessage(self, row, new_text):
