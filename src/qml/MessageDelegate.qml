@@ -30,6 +30,7 @@ Item {
     readonly property bool isFolder: kind === "folder"
     readonly property bool isFile: kind === "file"
     readonly property bool isVideo: kind === "video"
+    readonly property bool isMusic: kind === "music"
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
@@ -69,12 +70,14 @@ Item {
              : msg.isFolder ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 30)
              : msg.isFile ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 28)
              : msg.isVideo ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 40)
+             : msg.isMusic ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
              : msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
         implicitHeight: msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
                       : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
                       : msg.isFolder ? (folderCard.item ? folderCard.item.implicitHeight : 0)
                       : msg.isFile ? (fileCard.item ? fileCard.item.implicitHeight : 0)
                       : msg.isVideo ? (videoCard.item ? videoCard.item.implicitHeight : 0)
+                      : msg.isMusic ? (musicCard.item ? musicCard.item.implicitHeight : 0)
                       : msg.isUser ? userBubble.height : assistantCol.implicitHeight + assistantCol.y
 
         // ----- attached audio file -----
@@ -116,6 +119,14 @@ Item {
             visible: active
             width: parent.width
             sourceComponent: VideoCard { info: msg.card; uid: msg.uid }
+        }
+
+        Loader {
+            id: musicCard
+            active: msg.isMusic
+            visible: active
+            width: parent.width
+            sourceComponent: MusicCard { info: msg.card; uid: msg.uid }
         }
 
         // ----- user -----
@@ -269,7 +280,7 @@ Item {
         // ----- assistant -----
         ColumnLayout {
             id: assistantCol
-            visible: !msg.isUser && !msg.isImage && !msg.isVideo
+            visible: !msg.isUser && !msg.isImage && !msg.isVideo && !msg.isMusic
             // Leave room under the user bubble (and its glow) while generating.
             y: msg.streaming ? 10 : 0
             readonly property bool headerVisible: assistantHeader.visible
@@ -624,7 +635,7 @@ Item {
 
     // Small Stop button on the same row as the thinking dots / "Translating part …" progress text,
     // right-aligned, while this chat is generating or translating.
-    readonly property bool showStopRow: backend.busy && !msg.isUser && !msg.isImage && !msg.isVideo && msg.streaming
+    readonly property bool showStopRow: backend.busy && !msg.isUser && !msg.isImage && !msg.isVideo && !msg.isMusic && msg.streaming
                                         && msg.index === ListView.view.count - 1
     readonly property bool showStopInAnswer: showStopRow && !assistantCol.headerVisible && !assistantCol.thinkVisible
     QtObject {

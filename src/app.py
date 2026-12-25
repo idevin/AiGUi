@@ -25,12 +25,14 @@ import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
 import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
+import music_gen as mg  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
+from plugins import music as plug_music  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -156,6 +158,7 @@ CHATS = DATA / "chats"
 SETTINGS = DATA / "settings.json"
 IMAGES = DATA / "images"
 VIDEOS = DATA / "videos"
+MUSIC = DATA / "music"
 migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
@@ -389,6 +392,10 @@ class Worker(QObject):
     videoDone = Signal(str, object)
     videoFailed = Signal(str, str)
     videoDownload = Signal(object)
+    musicProgress = Signal(str, float, str)
+    musicDone = Signal(str, object)
+    musicFailed = Signal(str, str)
+    musicDownload = Signal(object)
     enhanceDone = Signal(int, bool, str, str)  # token, ok, text, error
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
     indexDone = Signal(str, object)
@@ -766,6 +773,13 @@ class Backend(QObject):
         self.worker.videoDone.connect(self._on_video_done)
         self.worker.videoFailed.connect(self._on_video_failed)
         self.worker.videoDownload.connect(self._on_video_download)
+        self.worker.musicProgress.connect(self._on_music_progress)
+        self.worker.musicDone.connect(self._on_music_done)
+        self.worker.musicFailed.connect(self._on_music_failed)
+        self.worker.musicDownload.connect(self._on_music_download)
+        self._music_cancel = None
+        self._music_waiting = None
+        self._music_downloader = mg.Downloader(on_change=lambda snap: self.worker.musicDownload.emit(snap))
         self._video_cancel = None
         self.worker.enhanceDone.connect(self._on_enhance_done)
         self._enhance_cancel = None
@@ -812,6 +826,8 @@ class Backend(QObject):
         self._load_settings()
         if self._plugins.enabled("video"):
             self._video_ensure_download()
+        if self._plugins.enabled("music"):
+            self._music_ensure_download()
         self._load_index()
         self.render_timer = QTimer(self)
         self.render_timer.setSingleShot(True)
@@ -1465,6 +1481,8 @@ class Backend(QObject):
             return
         if self._maybe_video_turn(text):
             return
+        if self._maybe_music_turn(text):
+            return
         self._launch_from_history()
 
     def _ensure_chat(self):
@@ -1921,6 +1939,9 @@ class Backend(QObject):
         if (again.get("kind") or "text") == "text" and text and self._maybe_video_turn(text):
             self._persist()
             return
+        if (again.get("kind") or "text") == "text" and text and self._maybe_music_turn(text):
+            self._persist()
+            return
         self._launch_from_history()
 
     @Slot(int)
@@ -2213,6 +2234,13 @@ class Backend(QObject):
             if waiting:
                 self._video_waiting = None
                 self._finish_video(waiting["uid"], None, "stopped")
+        if self._music_cancel is not None:
+            self._music_cancel.set()
+            ig.interrupt()
+            waiting = getattr(self, "_music_waiting", None)
+            if waiting:
+                self._music_waiting = None
+                self._finish_music(waiting["uid"], None, "stopped")
         if getattr(self, "_chat_wait_active", False):
             self._chat_wait_active = False
             self._chat_wait_token += 1
@@ -2679,6 +2707,259 @@ class Backend(QObject):
         self._finish_video(uid, None, err)
 
 
+    # ---------- music skill ----------
+    def music_download_snapshot(self):
+        return self._music_downloader.snapshot()
+
+    def _music_model(self):
+        p = self._plugins.get("music")
+        m = p.get("model") if p is not None else mg.DEFAULT_MODEL
+        return m if m in mg.MODELS else mg.DEFAULT_MODEL
+
+    def _music_ensure_download(self):
+        model = self._music_model()
+        if mg.model_ready(model):
+            return False
+        return self._music_downloader.start(model)
+
+    def _on_music_download(self, snap):
+        self.pluginsChanged.emit()
+        job = getattr(self, "_music_waiting", None)
+        if not job:
+            return
+        if snap.get("model") != job["model"]:
+            return
+        uid = job["uid"]
+        if self._music_cancel is not None and self._music_cancel.is_set():
+            return
+        if snap.get("state") == "downloading":
+            self._music_status(uid, f"Downloading music model {snap.get('percent', 0)}% "
+                                    f"({mg.fmt_mb(snap.get('done'))} / {mg.fmt_mb(snap.get('total'))})…")
+        elif snap.get("state") == "done" or mg.model_ready(job["model"]):
+            self._music_waiting = None
+            self._run_music_job(job)
+        elif snap.get("state") in ("error", "cancelled"):
+            if self._music_downloader.running and self._music_downloader.model_id == job["model"]:
+                return
+            self._music_waiting = None
+            msg = ("Music model download failed: " + (snap.get("error") or "")) if snap.get("state") == "error" \
+                else "Music model download was cancelled."
+            self._finish_music(uid, None, msg)
+
+    @Slot()
+    def cancelMusicDownload(self):
+        self._music_downloader.cancel()
+
+    @Slot()
+    def retryMusicDownload(self):
+        if self._plugins.enabled("music"):
+            self._music_downloader.start(self._music_model())
+
+    def _turn_audio_attachments(self):
+        items = self.msgs.items
+        end = len(items) - 1
+        start = end
+        while start > 0:
+            m = items[start - 1]
+            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
+                start -= 1
+            else:
+                break
+        out = []
+        for m in items[start:end]:
+            c = m.get("card") or {}
+            if (m.get("kind") or "") == "audio" and c.get("path"):
+                out.append(c["path"])
+            elif (m.get("kind") or "") == "file" and c.get("path") and \
+                    Path(c["path"]).suffix.lower() in mg.AUDIO_EXTS:
+                out.append(c["path"])
+        return out
+
+    def _maybe_music_turn(self, text):
+        if not self._plugins.enabled("music"):
+            return False
+        audio = self._turn_audio_attachments()
+        if not plug_music.is_music_request(text, has_audio=bool(audio)):
+            return False
+        p = self._plugins.get("music")
+        model = self._music_model()
+        style = plug_music.detect_style(text) or p.get("style") or "default"
+        try:
+            seconds = float(p.get("duration") or 30)
+        except (TypeError, ValueError):
+            seconds = 30.0
+        m = re.search(r"(\d+)\s*(?:s\b|sec\w*|seconds?\b|сек\w*|с\b)", text.lower())
+        if m and 5 <= int(m.group(1)) <= 240 and not audio:
+            seconds = float(m.group(1))
+        try:
+            strength = float(p.get("strength") or 0.55)
+        except (TypeError, ValueError):
+            strength = 0.55
+        fmt = p.get("format") if p.get("format") in mg.FORMATS else "mp3"
+        if re.search(r"\bwav\b", text, re.I):
+            fmt = "wav"
+        elif re.search(r"\bmp3\b", text, re.I) and not audio:
+            fmt = "mp3"
+        job = {"model": model, "style": style, "seconds": seconds, "strength": strength, "format": fmt,
+               "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
+               "chat_model": self._current_model,
+               "prompt": plug_music.clean_prompt(text), "audio": audio[-1] if audio else "",
+               "lyrics": plug_music.extract_lyrics(text), "language": plug_music.detect_language(text) or "en",
+               "effects": None}
+        if audio and plug_music.is_effect_request(text, True) and not re.search(r"remix|ремикс", text, re.I):
+            job["kind"] = "fx"
+            job["effects"] = mg.parse_effects(text)
+            src_ext = Path(audio[-1]).suffix.lower().lstrip(".")
+            if not re.search(r"\b(?:wav|mp3)\b", text, re.I) and src_ext == "wav":
+                job["format"] = "wav"
+        elif audio:
+            job["kind"] = "remix"
+        else:
+            job["kind"] = "t2m"
+        self._start_music(job)
+        return True
+
+    def _music_status(self, uid, line):
+        i, c = self._card(uid)
+        if c is not None and c.get("state") == "generating":
+            c.update(stage=line)
+            self.msgs.update_uid(uid, card=c)
+
+    def _start_music(self, job):
+        uid = uuid.uuid4().hex[:10]
+        MUSIC.mkdir(parents=True, exist_ok=True)
+        dest = MUSIC / f"{uid}.{job['format']}"
+        labels = {"t2m": "Text to music", "remix": "Remix", "fx": "Audio effect"}
+        info = mg.model_info(job["model"])
+        src_name = Path(job["audio"]).name if job["audio"] else ""
+        card = {"prompt": job["prompt"], "title": src_name or job["prompt"], "path": str(dest), "url": "",
+                "source": src_name, "model": job["model"],
+                "label": "ffmpeg / sox" if job["kind"] == "fx" else info["label"],
+                "mode": job["kind"], "modeLabel": labels[job["kind"]],
+                "style": (mg.STYLES.get(job["style"]) or {}).get("label", ""),
+                "effects": mg.effects_label(job["effects"]) if job["effects"] else "",
+                "format": job["format"], "duration": 0, "state": "generating", "progress": 0.0,
+                "stage": "Starting…", "error": "", "elapsed_s": 0,
+                "originalPrompt": job["prompt"], "enhancedPrompt": "", "enhanced": False, "sentPrompt": ""}
+        self.msgs.append({"msgRole": "assistant", "kind": "music", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True, "modelName": card["label"]})
+        self._persist()
+        self._set_busy(True)
+        self._music_cancel = threading.Event()
+        job.update(uid=uid, dest=str(dest))
+        if job["kind"] != "fx" and not mg.model_ready(job["model"]):
+            self._music_waiting = job
+            snap = self._music_downloader.snapshot()
+            if not (self._music_downloader.running and snap.get("model") == job["model"]):
+                self._music_downloader.start(job["model"])
+            snap = self._music_downloader.snapshot()
+            self._music_status(uid, f"Downloading music model {snap.get('percent', 0)}% "
+                                    f"({mg.fmt_mb(snap.get('done'))} / {mg.fmt_mb(snap.get('total'))})…")
+            return
+        self._run_music_job(job)
+
+    def _run_music_job(self, job):
+        uid, dest, cancel = job["uid"], Path(job["dest"]), self._music_cancel
+        w = self.worker
+
+        def prog(frac, stage):
+            w.musicProgress.emit(uid, float(frac), str(stage))
+
+        def job_fn():
+            t0 = time.time()
+            try:
+                if cancel is not None and cancel.is_set():
+                    raise mg.MusicCancelled("cancelled")
+                if job["kind"] == "fx":
+                    prog(0.05, "Applying effects…")
+                    res = mg.apply_effects(job["audio"], dest, job["effects"], fmt=job["format"],
+                                           cancel=cancel, on_progress=prog)
+                    res["elapsed_s"] = round(time.time() - t0, 1)
+                else:
+                    used = job["prompt"]
+                    enhanced = False
+                    if job.get("enhance") and job.get("chat_model"):
+                        prog(0.01, "Enhancing the music prompt…")
+                        used, enhanced = mg.enhance_prompt(job["prompt"], job["style"], job["chat_model"],
+                                                           mode=job["kind"], cancel=cancel)
+                    prog(0.03, "Remixing the track…" if job["kind"] == "remix" else "Generating music…")
+                    res = mg.generate(used, dest, model_id=job["model"], style=job["style"],
+                                      seconds=job["seconds"], mode=job["kind"], audio_path=job["audio"],
+                                      strength=job["strength"], lyrics=job["lyrics"], language=job["language"],
+                                      fmt=job["format"], on_progress=prog, cancel=cancel)
+                    res["enhancedPrompt"] = used if enhanced else ""
+                    res["enhanced"] = enhanced
+                    res["sentPrompt"] = mg.style_prompt(used, job["style"])
+                w.musicDone.emit(uid, res)
+            except mg.MusicCancelled:
+                w.musicFailed.emit(uid, "stopped")
+            except Exception as e:
+                if cancel is not None and cancel.is_set():
+                    w.musicFailed.emit(uid, "stopped")
+                else:
+                    w.musicFailed.emit(uid, str(e) or e.__class__.__name__)
+        threading.Thread(target=job_fn, daemon=True, name=f"music-{uid}").start()
+
+    def _on_music_progress(self, uid, frac, stage):
+        i, c = self._card(uid)
+        if c is not None and c.get("state") == "generating":
+            if stage.startswith("Step"):
+                stage = "Generating music… " + stage[0].lower() + stage[1:]
+            c.update(progress=frac, stage=stage)
+            self.msgs.update_uid(uid, card=c)
+
+    def _finish_music(self, uid, res, err):
+        self._music_cancel = None
+        self._set_busy(False)
+        i, c = self._card(uid)
+        if c is not None:
+            if res is not None:
+                path = res.get("path") or c.get("path", "")
+                c.update(state="done", progress=1.0, stage="Done", error="", path=path,
+                         url=QUrl.fromLocalFile(path).toString(),
+                         enhancedPrompt=res.get("enhancedPrompt") or "", enhanced=bool(res.get("enhanced")),
+                         sentPrompt=res.get("sentPrompt") or "",
+                         effects=res.get("effects") or c.get("effects", ""),
+                         format=res.get("format") or c.get("format", "mp3"),
+                         duration=res.get("duration") or 0, elapsed_s=res.get("elapsed_s") or 0)
+            elif err == "stopped":
+                c.update(state="stopped", stage="Stopped", error="")
+            else:
+                c.update(state="error", stage="Failed", error=err or "music generation failed")
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+
+    def _on_music_done(self, uid, res):
+        self._finish_music(uid, res, "")
+
+    def _on_music_failed(self, uid, err):
+        self._finish_music(uid, None, err)
+
+    @Slot(str, str, str)
+    def saveAudioAs(self, src, dest, fmt):
+        """Save a generated track, converting to mp3 or wav when the chosen name asks for it."""
+        src = QUrl(src).toLocalFile() if src and "://" in src else src
+        dest = QUrl(dest).toLocalFile() if dest and "://" in dest else dest
+        if not src or not os.path.isfile(src):
+            self.errorOccurred.emit("File not found")
+            return False
+        if not dest:
+            return False
+        try:
+            if Path(dest).suffix.lower() != Path(src).suffix.lower():
+                if not Path(dest).suffix:
+                    dest = dest + Path(src).suffix
+                    shutil.copy2(src, dest)
+                else:
+                    mg.convert_audio(src, dest)
+            else:
+                shutil.copy2(src, dest)
+            return True
+        except Exception as e:
+            self.errorOccurred.emit(f"Could not save the file: {e}")
+            return False
+
+
     # ---------- composer: enhance prompt ----------
     enhanceChanged = Signal()
     enhanceFinished = Signal(bool, str, str)  # ok, text, error (text empty when cancelled)
@@ -2776,6 +3057,11 @@ class Backend(QObject):
                     self._video_ensure_download()
                 else:
                     self._video_downloader.cancel()
+            if pid == "music":
+                if on:
+                    self._music_ensure_download()
+                else:
+                    self._music_downloader.cancel()
             self.pluginsChanged.emit()
             self._save_settings()
 
@@ -2788,6 +3074,8 @@ class Backend(QObject):
                 self.imageGenChanged.emit()
             if pid == "video" and key == "model" and self._plugins.enabled("video"):
                 self._video_ensure_download()
+            if pid == "music" and key == "model" and self._plugins.enabled("music"):
+                self._music_ensure_download()
             self.pluginsChanged.emit()
             self._save_settings()
 

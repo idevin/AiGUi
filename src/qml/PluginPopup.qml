@@ -309,6 +309,81 @@ QQC2.Popup {
             }
         }
 
+        // Music: model download status with Cancel / Retry.
+        ColumnLayout {
+            id: musicPanel
+            objectName: "musicPanel"
+            visible: pop.p !== null && pop.p.panel === "music"
+            Layout.fillWidth: true
+            spacing: 8
+            readonly property var dl: pop.p && pop.p.download ? pop.p.download : ({})
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitWidth: 0
+                implicitHeight: musicDlCol.implicitHeight + 20
+                radius: 12
+                color: Qt.rgba(1, 1, 1, 0.04)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.08)
+                ColumnLayout {
+                    id: musicDlCol
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: musicPanel.dl.state === "ready" ? "#5fd38a"
+                                 : musicPanel.dl.state === "downloading" ? Theme.accent
+                                 : musicPanel.dl.state === "error" ? "#e05a5a" : Qt.rgba(1, 1, 1, 0.3)
+                        }
+                        QQC2.Label {
+                            objectName: "musicDownloadStatus"
+                            text: qsTr("Model files: %1").arg(musicPanel.dl.text || "")
+                            font: Theme.smallFont
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                        AppButton {
+                            objectName: "musicDownloadCancel"
+                            visible: musicPanel.dl.state === "downloading"
+                            text: qsTr("Cancel")
+                            onClicked: backend.cancelMusicDownload()
+                        }
+                        AppButton {
+                            objectName: "musicDownloadRetry"
+                            visible: musicPanel.dl.state === "error" || musicPanel.dl.state === "missing"
+                            enabled: pop.p ? pop.p.enabled : false
+                            text: musicPanel.dl.state === "error" ? qsTr("Retry") : qsTr("Download")
+                            onClicked: backend.retryMusicDownload()
+                        }
+                    }
+                    QQC2.ProgressBar {
+                        visible: musicPanel.dl.state === "downloading"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 100
+                        value: Number(musicPanel.dl.percent || 0)
+                    }
+                }
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: pop.availableWidth
+                wrapMode: Text.Wrap
+                font: Theme.smallFont
+                opacity: 0.6
+                text: qsTr("In chat: attach an MP3 or WAV track and write “remix this track as synthwave”, or write “generate a lo-fi song about rain” (text to music). With a track attached you can also apply quick effects: “slowed + reverb”, “nightcore”, “speed up 1.25x”, “pitch +2 semitones”, “vinyl”, “radio filter”, “trim from 0:10 to 0:30”, “fade out 3 s”, “normalize loudness”.")
+            }
+        }
+
+
         QQC2.Label {
             visible: pop.p !== null && pop.p.tools.length > 0 && pop.p.enabled
             Layout.fillWidth: true

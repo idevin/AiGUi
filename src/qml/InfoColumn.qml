@@ -177,11 +177,15 @@ ColumnLayout {
         font.letterSpacing: 0.8
         opacity: 0.55
     }
-    RowLayout {
+    // Five 44 px skill icons do not fit in one row of the 236 px column, so they wrap into a grid.
+    GridLayout {
         objectName: "skillsRow"
         Layout.fillWidth: true
         Layout.leftMargin: 2
-        spacing: 14
+        Layout.rightMargin: 2
+        columns: 4
+        columnSpacing: 10
+        rowSpacing: 12
         Repeater {
             model: backend.plugins
             delegate: SkillCard {
@@ -190,7 +194,6 @@ ColumnLayout {
                 onSettingsRequested: backend.openPlugin(modelData.id, "")
             }
         }
-        Item { Layout.fillWidth: true }
     }
     Item { Layout.preferredHeight: 4 }
 }

@@ -169,5 +169,5 @@ def discover():
             if isinstance(obj, type) and issubclass(obj, Plugin) and obj is not Plugin and obj.id \
                     and obj.__module__ == mod.__name__:
                 found.append(obj)
-    order = {"translator": 0, "voice": 1, "image": 2}
+    order = {"translator": 0, "voice": 1, "image": 2, "video": 3, "music": 4}
     return sorted(found, key=lambda c: (order.get(c.id, 99), c.id))
