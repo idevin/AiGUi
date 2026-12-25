@@ -361,11 +361,13 @@ def split_chunks(text, size=3000):
 
 
 def translate_long(text, language, model, progress=None, cancelled=lambda: False, instructions="",
-                   cancel=None, on_chunk=None, on_wait=None):
+                   cancel=None, on_chunk=None, on_wait=None, resume_chunks=None):
     """Translate text of any length chunk by chunk.
 
     progress(done, total, elapsed_seconds) is called before each chunk.
     on_chunk(index, translated_chunk) is called after each finished chunk.
+    resume_chunks: translated chunks saved earlier (a checkpoint); those parts are not
+    translated again and translation continues with the next part.
     Raises TranslationCancelled (with the finished part) when cancelled.
     """
     import time
@@ -373,7 +375,12 @@ def translate_long(text, language, model, progress=None, cancelled=lambda: False
     out = []
     started = time.monotonic()
     done = 0
+    if resume_chunks:
+        out = [str(x) for x in list(resume_chunks)[:len(chunks)]]
+        done = len(out)
     for i, c in enumerate(chunks):
+        if i < done:
+            continue
         if cancelled() or (cancel is not None and cancel.is_set()):
             raise TranslationCancelled("".join(out), done, len(chunks))
         if progress:

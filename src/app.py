@@ -2,7 +2,7 @@
 """Ollama Chat: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext as _nullcontext
 import os
 import re
 from urllib.parse import quote
@@ -31,6 +31,7 @@ import music_gen as mg  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
+import task_state  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
@@ -881,6 +882,11 @@ class Backend(QObject):
         self._token_seq = 0
         self._deferred_chat = ""
         self._analysis_chats = {}   # uid -> chat id of audio analyses still running
+        # Unfinished tasks survive quitting, crashes and reboots (DATA/pending_tasks.json).
+        self._tasks = {}
+        self._tasks_enabled = os.environ.get("AIGUI_NO_TASK_RESUME", "") != "1"
+        self._tasks_closing = False
+        self._tasks_resumed = False
         self.imageGenChanged.connect(self.pluginsChanged)
         self.currentModelChanged.connect(self.pluginsChanged)
         self.statusChanged.connect(self.pluginsChanged)
@@ -976,7 +982,9 @@ class Backend(QObject):
         ig.interrupt_guard = self._allow_comfy_interrupt
         app = QGuiApplication.instance()
         if app is not None:
-            app.aboutToQuit.connect(self._stop_all_chats)
+            app.aboutToQuit.connect(self._on_about_to_quit)
+        if self._tasks_enabled and task_state.pending_path(DATA).exists():
+            QTimer.singleShot(0, self.resume_pending_tasks)
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(5000)
         self.status_timer.timeout.connect(self.checkStatus)
@@ -985,6 +993,308 @@ class Backend(QObject):
         self.info_timer.setInterval(3000)
         self.info_timer.timeout.connect(self._poll_info)
         QTimer.singleShot(0, self.checkStatus)
+
+    # ---------- unfinished tasks: saved to DATA/pending_tasks.json, resumed on the next start ----------
+    def _task_put(self, task):
+        if not getattr(self, "_tasks_enabled", False) or self._tasks_closing:
+            return
+        task = dict(task)
+        task.setdefault("started", time.time())
+        self._tasks[task["id"]] = task
+        self._tasks_write()
+
+    def _task_drop(self, task_id):
+        if not getattr(self, "_tasks_enabled", False):
+            return
+        if self._tasks.pop(task_id, None) is not None:
+            task_state.drop_checkpoint(DATA, task_id)
+            self._tasks_write()
+
+    def _task_drop_uid(self, uid, prefix):
+        if uid:
+            self._task_drop(f"{prefix}-{uid}")
+
+    def _task_drop_chat(self, cid, types=None):
+        if not cid or not getattr(self, "_tasks_enabled", False):
+            return
+        gone = [tid for tid, t in self._tasks.items()
+                if t.get("chat_id") == cid and (types is None or t.get("type") in types)]
+        for tid in gone:
+            self._tasks.pop(tid, None)
+            task_state.drop_checkpoint(DATA, tid)
+        if gone:
+            self._tasks_write()
+
+    def _tasks_write(self):
+        try:
+            task_state.save_pending(DATA, list(self._tasks.values()))
+        except Exception:
+            pass
+
+    def save_pending_tasks(self):
+        """Snapshot every unfinished task (and refresh download records) to pending_tasks.json."""
+        if not getattr(self, "_tasks_enabled", False):
+            return
+        self._tasks_sync_downloads()
+        self._tasks_write()
+
+    def _tasks_sync_downloads(self):
+        for skill, dl, ready in (("video", self._video_downloader, vg.model_ready),
+                                 ("music", self._music_downloader, mg.model_ready)):
+            tid = f"download-{skill}"
+            if dl.running and dl.model_id and not ready(dl.model_id):
+                self._tasks[tid] = {"id": tid, "type": "download", "skill": skill, "model": dl.model_id,
+                                    "started": self._tasks.get(tid, {}).get("started", time.time())}
+            elif tid in self._tasks and (not dl.model_id or ready(self._tasks[tid].get("model") or "")):
+                self._tasks.pop(tid, None)
+        tid = "download-ollama"
+        if self._pull_state.get("active") and self._pull_state.get("model"):
+            self._tasks[tid] = {"id": tid, "type": "download", "skill": "ollama",
+                                "model": self._pull_state["model"], "started": time.time()}
+
+    def _on_about_to_quit(self):
+        """Real quit (not closing to the tray): snapshot unfinished tasks, then stop workers."""
+        self.save_pending_tasks()
+        self._tasks_closing = True
+        self._stop_all_chats()
+
+    def _chat_file_exists(self, cid):
+        return bool(cid) and cid not in self._deleted_ids and (CHATS / f"{cid}.json").exists()
+
+    def _load_chat_items(self, c, keep_uids=()):
+        items = []
+        for m in c.get("messages", []):
+            items.append({"msgRole": m.get("role", "user"), "msgText": m.get("content", ""),
+                          "thinking": m.get("thinking", ""), "errorText": m.get("error", ""),
+                          "modelName": m.get("model", ""), "stats": m.get("stats", ""),
+                          "segments": split_segments(m.get("content", "")) if m.get("role") == "assistant" else [],
+                          "streaming": False, "isNew": False,
+                          "kind": m.get("kind", "text"), "card": m.get("card") or {},
+                          "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
+                          "toolLog": m.get("toolLog") or [], "usage": m.get("usage") or {}})
+            it = items[-1]
+            if it.get("uid") and it["uid"] in keep_uids:
+                continue
+            if it["card"].get("state") == "analyzing":
+                it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
+            if it["card"].get("state") == "generating":
+                it["card"] = dict(it["card"], state="error", error="generation was interrupted")
+            if it["plan"].get("state") == "running":
+                it["plan"] = dict(it["plan"], state="failed")
+        return items
+
+    def _park_chat_from_disk(self, cid, keep_uids=()):
+        """Load a saved chat into the background sessions so work can resume there unseen."""
+        if cid in self._bg or cid == self._visible_cid():
+            return True
+        try:
+            c = json.loads((CHATS / f"{cid}.json").read_text())
+        except Exception:
+            return False
+        self._bg[cid] = {"chat": c, "items": self._load_chat_items(c, keep_uids), "state": self._idle_run_state()}
+        return True
+
+    def resume_pending_tasks(self):
+        """Startup: resume every unfinished task saved by the previous run, in its own chat."""
+        if not getattr(self, "_tasks_enabled", False) or self._tasks_resumed:
+            return []
+        self._tasks_resumed = True
+        saved = task_state.load_pending(DATA)
+        if not saved:
+            return []
+        resumed = []
+        keep = {}
+        for t in saved:
+            if t.get("uid") and t.get("chat_id"):
+                keep.setdefault(t["chat_id"], set()).add(t["uid"])
+        downloads = [t for t in saved if t.get("type") == "download"]
+        for t in downloads + [t for t in saved if t.get("type") != "download"]:
+            tid, typ, cid = t["id"], t.get("type"), t.get("chat_id") or ""
+            try:
+                if typ == "download":
+                    if self._resume_download_task(t):
+                        resumed.append(tid)
+                        self._tasks[tid] = t
+                    continue
+                if typ == "index":
+                    root = t.get("root") or ""
+                    if os.path.isdir(root):
+                        self._start_project_index(root, t.get("uid") or "", rebuild=False)
+                        resumed.append(tid)
+                        self._tasks[tid] = t
+                    continue
+                if not self._chat_file_exists(cid):
+                    task_state.drop_checkpoint(DATA, tid)
+                    continue
+                if not self._park_chat_from_disk(cid, keep.get(cid, ())):
+                    continue
+                if cid == self._visible_cid():
+                    ok = self._resume_chat_task(t)
+                else:
+                    with self._route_to(cid):
+                        ok = self._resume_chat_task(t)
+                if ok:
+                    resumed.append(tid)
+                    self._tasks[tid] = t
+                else:
+                    task_state.drop_checkpoint(DATA, tid)
+            except Exception:
+                pass
+        self._tasks_write()
+        self._emit_busy_chats()
+        return resumed
+
+    def _resume_download_task(self, t):
+        skill, model = t.get("skill"), t.get("model") or ""
+        if skill == "video" and model in vg.MODELS and not vg.model_ready(model):
+            self._video_downloader.start(model)
+            return True
+        if skill == "music" and model in mg.MODELS and not mg.model_ready(model):
+            self._music_downloader.start(model)
+            return True
+        if skill == "ollama" and model:
+            self.pullModel(model)
+            return True
+        return False
+
+    def _find_uid(self, uid):
+        return next((i for i, m in enumerate(self.msgs.items) if m.get("uid") == uid), -1)
+
+    def _resume_chat_task(self, t):
+        typ, uid = t.get("type"), t.get("uid") or ""
+        if typ == "chat":
+            return self._resume_chat_answer(t)
+        if typ == "translate":
+            for j in t.get("jobs") or []:
+                if j.get("kind") == "file":
+                    src = (j.get("card") or {}).get("path") or ""
+                    if not src or not os.path.isfile(src):
+                        return False
+            self._start_translation(t.get("jobs") or [], t.get("lang") or "", instructions=t.get("instructions") or "",
+                                    out_format=t.get("out_format") or "", resume=t)
+            return True
+        if typ in ("image", "video", "music"):
+            i = self._find_uid(uid)
+            job = dict(t.get("job") or {})
+            if i < 0:
+                return False
+            for key in ("image", "video", "audio"):
+                src = job.get(key) or ""
+                if src and not os.path.isfile(src):
+                    return False
+            for src in job.get("extra_videos") or []:
+                if src and not os.path.isfile(src):
+                    return False
+            c = dict(self.msgs.items[i].get("card") or {})
+            c.update(state="generating", error="", stage="Resuming…")
+            self.msgs.update_uid(uid, card=c)
+            self._bind_uid(uid)
+            self._persist()
+            if typ == "image":
+                self._resume_image(uid, t)
+                return True
+            job.update(uid=uid, dest=c.get("path") or job.get("dest"))
+            self._set_busy(True)
+            if typ == "video":
+                self._video_cancel = threading.Event()
+                if job.get("kind") != "edit" and not vg.model_ready(job.get("model")):
+                    self._video_waiting = job
+                    if not (self._video_downloader.running and self._video_downloader.model_id == job.get("model")):
+                        self._video_downloader.start(job.get("model"))
+                else:
+                    self._run_video_job(job)
+            else:
+                self._music_cancel = threading.Event()
+                if job.get("kind") != "fx" and not mg.model_ready(job.get("model")):
+                    self._music_waiting = job
+                    if not (self._music_downloader.running and self._music_downloader.model_id == job.get("model")):
+                        self._music_downloader.start(job.get("model"))
+                else:
+                    self._run_music_job(job)
+            return True
+        if typ == "audio":
+            i = self._find_uid(uid)
+            if i < 0:
+                return False
+            path = t.get("path") or ""
+            if not path or not os.path.isfile(path):
+                return False
+            c = dict(self.msgs.items[i].get("card") or {})
+            c.update(state="analyzing", error="", stage="Resuming…", progress=0.0)
+            self.msgs.update_uid(uid, card=c)
+            self._run_analysis(uid, path, bool(t.get("asr")))
+            return True
+        return False
+
+    def _resume_image(self, uid, t):
+        prompt = t.get("prompt") or ""
+        i, c = self._card(uid)
+        dest = Path((c or {}).get("path") or (IMAGES / f"{uid}.png"))
+        self._set_busy(True)
+        cancel = threading.Event()
+        self._image_cancel = cancel
+        model_id = t.get("model") or self._image_model
+        size = t.get("size") or self._image_size
+        steps = int(t.get("steps") or self._image_steps)
+        refine = bool(t.get("refine"))
+        chat_model = t.get("chat_model") or self._current_model
+        w = self.worker
+
+        def job():
+            try:
+                used = prompt
+                if refine:
+                    w.progress.emit(uid, 0.02, "Refining the prompt")
+                    used, ok = ig.refine_prompt(prompt, chat_model)
+                    if cancel.is_set():
+                        raise ig.ComfyError("cancelled")
+                res = ig.generate(used, dest, model=model_id, size=size, steps=steps,
+                                  on_progress=lambda f, st: w.progress.emit(uid, float(f), st),
+                                  cancel=cancel, unload=True)
+                res["user_prompt"] = prompt
+                w.imageDone.emit(uid, res)
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                if isinstance(e, ig.ComfyOffline):
+                    msg = "ComfyUI is not running. Start the comfyui service and try again."
+                w.imageFailed.emit(uid, msg)
+
+        threading.Thread(target=job, daemon=True, name=f"image-{uid}").start()
+
+    def _resume_chat_answer(self, t):
+        uid = t.get("uid") or ""
+        body = t.get("body")
+        if not isinstance(body, dict) or not body.get("messages"):
+            return False
+        items = list(self.msgs.items)
+        i = self._find_uid(uid) if uid else -1
+        if i >= 0:
+            self.msgs.update_uid(uid, streaming=True, msgText="", segments=[], errorText="")
+        else:
+            slot = {"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                    "streaming": True, "isNew": True, "modelName": body.get("model") or self._current_model,
+                    "uid": uid or uuid.uuid4().hex[:10], "toolLog": []}
+            # a graceful quit saved the interrupted answer as "stopped": reuse that slot
+            last = items[-1] if items else None
+            if last is not None and last.get("msgRole") == "assistant" and (last.get("kind") or "text") == "text" \
+                    and "stopped" in (last.get("stats") or ""):
+                slot["uid"] = last.get("uid") or slot["uid"]
+                items[-1] = slot
+            else:
+                at = t.get("index")
+                if not isinstance(at, int) or not 0 <= at <= len(items):
+                    at = len(items)
+                items.insert(at, slot)
+            self.msgs.reset(items)
+        self._bind_uid(uid)
+        self._agent_steps = 0
+        self._answer_prefix = ""
+        self._thinking_prefix = ""
+        self._project_tools_on = bool(t.get("project_tools"))
+        self._app_tools_on = bool(t.get("app_tools"))
+        self._turn_messages = list(body.get("messages") or [])
+        self._start(dict(body))
+        return True
 
     # ---------- properties ----------
     def _get_models(self): return self._models
@@ -2200,6 +2510,8 @@ class Backend(QObject):
         self.msgs.update_last(streaming=False, errorText=err, stats=self._stats, usage=dict(self._usage))
         self._set_waiting(False)
         self._set_busy(False)
+        if not self._tasks_closing:
+            self._task_drop(f"chat-{self._active_cid()}")
         self._persist()
         if err:
             self.errorOccurred.emit(err)
@@ -2290,6 +2602,10 @@ class Backend(QObject):
         self._app_tools_on = app_tools
         self._turn_messages = list(history)
         self._start(body)
+        ans_uid = self.msgs.items[-1].get("uid", "") if self.msgs.items else ""
+        self._task_put({"id": f"chat-{self._active_cid()}", "type": "chat", "chat_id": self._active_cid(),
+                        "uid": ans_uid, "index": len(self.msgs.items) - 1, "model": body.get("model", ""),
+                        "body": body, "project_tools": project_tools, "app_tools": app_tools})
 
     def _append_to_latest_user(self, text):
         text = (text or "").strip()
@@ -2697,6 +3013,9 @@ class Backend(QObject):
         if getattr(self, "_enhancing", False):
             self.cancelEnhance()
         self._stop_current()
+        if not self._tasks_closing:
+            # explicit Stop: this chat's unfinished work must not come back on the next start
+            self._task_drop_chat(self._visible_cid(), types=("chat", "translate", "image", "video", "music"))
 
     def _stop_current(self):
         """Stop the task of the chat whose state is currently active (visible, or routed background chat)."""
@@ -2947,23 +3266,9 @@ class Backend(QObject):
             except Exception as e:
                 self.errorOccurred.emit(f"Could not open the chat: {e}")
                 return
-        items = []
-        for m in c.get("messages", []):
-            items.append({"msgRole": m.get("role", "user"), "msgText": m.get("content", ""),
-                          "thinking": m.get("thinking", ""), "errorText": m.get("error", ""),
-                          "modelName": m.get("model", ""), "stats": m.get("stats", ""),
-                          "segments": split_segments(m.get("content", "")) if m.get("role") == "assistant" else [],
-                          "streaming": False, "isNew": False,
-                          "kind": m.get("kind", "text"), "card": m.get("card") or {},
-                          "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
-                          "toolLog": m.get("toolLog") or [], "usage": m.get("usage") or {}})
-            it = items[-1]
-            if it["card"].get("state") == "analyzing":
-                it["card"] = dict(it["card"], state="error", error="analysis was interrupted")
-            if it["card"].get("state") == "generating":
-                it["card"] = dict(it["card"], state="error", error="generation was interrupted")
-            if it["plan"].get("state") == "running":
-                it["plan"] = dict(it["plan"], state="failed")
+        keep = {t.get("uid") for t in list(self._tasks.values()) + task_state.load_pending(DATA)
+                if t.get("chat_id") == cid and t.get("uid")} if self._tasks_enabled else set()
+        items = self._load_chat_items(c, keep)
         self._chat = c
         self.msgs.reset(items)
         last_usage = next((it["usage"] for it in reversed(items) if it.get("usage")), {})
@@ -3042,6 +3347,7 @@ class Backend(QObject):
     def deleteChat(self, cid):
         # Stop only this chat's task, and never let a late result write the file back.
         self._deleted_ids.add(cid)
+        self._task_drop_chat(cid)
         if self._chat and self._chat["id"] == cid:
             self._stop_current()
             self._bg.pop(cid, None)
@@ -3141,6 +3447,9 @@ class Backend(QObject):
         cancel = threading.Event()
         self._image_cancel = cancel
         model_id, size, steps = self._image_model, self._image_size, int(self._image_steps)
+        self._task_put({"id": f"image-{uid}", "type": "image", "chat_id": self._active_cid(), "uid": uid,
+                        "prompt": prompt, "model": model_id, "size": size, "steps": steps,
+                        "refine": bool(refine), "chat_model": chat_model})
         refine = self._image_refine
         chat_model = self._current_model
         w = self.worker
@@ -3182,6 +3491,7 @@ class Backend(QObject):
         return self._on_image_done_here(uid, res)
 
     def _on_image_done_here(self, uid, res):
+        self._task_drop_uid(uid, "image")
         self._image_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -3209,6 +3519,8 @@ class Backend(QObject):
         return self._on_image_failed_here(uid, err)
 
     def _on_image_failed_here(self, uid, err):
+        if not self._tasks_closing:
+            self._task_drop_uid(uid, "image")
         self._image_cancel = None
         self._set_busy(False)
         if not self._comfy_online or "not running" in (err or ""):
@@ -3238,6 +3550,7 @@ class Backend(QObject):
         return self._video_downloader.start(model)
 
     def _on_video_download(self, snap):
+        self._note_download_task("video", snap)
         self._on_video_download_here(snap)
         for cid in list(self._bg):
             sess = self._bg.get(cid)
@@ -3373,6 +3686,8 @@ class Backend(QObject):
         self._set_busy(True)
         self._video_cancel = threading.Event()
         job.update(uid=uid, dest=str(dest))
+        self._task_put({"id": f"video-{uid}", "type": "video", "chat_id": self._active_cid(), "uid": uid,
+                        "job": json.loads(json.dumps(job))})
         if job["kind"] != "edit" and not vg.model_ready(job["model"]):
             self._video_waiting = job
             snap = self._video_downloader.snapshot()
@@ -3458,6 +3773,8 @@ class Backend(QObject):
         return self._finish_video_here(uid, res, err)
 
     def _finish_video_here(self, uid, res, err):
+        if not self._tasks_closing:
+            self._task_drop_uid(uid, "video")
         self._video_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -3504,6 +3821,7 @@ class Backend(QObject):
         return self._music_downloader.start(model)
 
     def _on_music_download(self, snap):
+        self._note_download_task("music", snap)
         self._on_music_download_here(snap)
         for cid in list(self._bg):
             sess = self._bg.get(cid)
@@ -3651,6 +3969,8 @@ class Backend(QObject):
         self._set_busy(True)
         self._music_cancel = threading.Event()
         job.update(uid=uid, dest=str(dest))
+        self._task_put({"id": f"music-{uid}", "type": "music", "chat_id": self._active_cid(), "uid": uid,
+                        "job": json.loads(json.dumps(job))})
         if job["kind"] != "fx" and not mg.model_ready(job["model"]):
             self._music_waiting = job
             snap = self._music_downloader.snapshot()
@@ -3731,6 +4051,8 @@ class Backend(QObject):
         return self._finish_music_here(uid, res, err)
 
     def _finish_music_here(self, uid, res, err):
+        if not self._tasks_closing:
+            self._task_drop_uid(uid, "music")
         self._music_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -3998,15 +4320,35 @@ class Backend(QObject):
         self._start_translation(jobs, lang, instructions=instructions, out_format=out_format)
         return True
 
-    def _start_translation(self, jobs, lang, instructions="", out_format=""):
+    def _start_translation(self, jobs, lang, instructions="", out_format="", resume=None):
         tr = self._plugins.get("translator")
         lang = lang or tr.get("target") or "English"
         model = tr.translation_model() if hasattr(tr, "translation_model") else self._current_model
-        uid = uuid.uuid4().hex[:10]
-        self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
-                          "streaming": True, "isNew": True, "modelName": "Translator", "uid": uid,
-                          "toolLog": [], "stats": ""})
+        if resume:
+            uid = resume["uid"]
+            model = resume.get("model") or model
+            if not any(m.get("uid") == uid for m in self.msgs.items):
+                self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                                  "streaming": True, "isNew": True, "modelName": "Translator", "uid": uid,
+                                  "toolLog": [], "stats": ""})
+            else:
+                self.msgs.update_uid(uid, streaming=True, msgText="", segments=[])
+        else:
+            uid = uuid.uuid4().hex[:10]
+            self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
+                              "streaming": True, "isNew": True, "modelName": "Translator", "uid": uid,
+                              "toolLog": [], "stats": ""})
         self._bind_uid(uid)
+        task_id = f"translate-{uid}"
+        ckpt = (task_state.load_checkpoint(DATA, task_id) if resume else None) or {}
+        ck_lock = threading.Lock()
+        ckpt.setdefault("outputs", [])
+        ckpt.setdefault("notes", [])
+        ckpt.setdefault("chunks", [])
+        ckpt.setdefault("job", 0)
+        self._task_put({"id": task_id, "type": "translate", "chat_id": self._active_cid(), "uid": uid,
+                        "jobs": jobs, "lang": lang, "instructions": instructions, "out_format": out_format,
+                        "model": model})
         self._persist()
         self._set_busy(True)
         cancel = threading.Event()
@@ -4031,10 +4373,17 @@ class Backend(QObject):
                 line += f" · {fmt_time(elapsed)} elapsed"
             return (f"{label}: " if label else "") + line + "…"
 
+        def save_ck():
+            with ck_lock:
+                task_state.save_checkpoint(DATA, task_id, json.loads(json.dumps(ckpt)))
+
         def job():
-            outputs, notes = [], []
+            outputs, notes = list(ckpt["outputs"]), list(ckpt["notes"])
             try:
-                for j in jobs:
+                for ji, j in enumerate(jobs):
+                    if ji < int(ckpt.get("job") or 0):
+                        continue
+                    resume_chunks = list(ckpt["chunks"]) if ji == int(ckpt.get("job") or 0) else []
                     if cancel.is_set():
                         raise plug_translator.TranslationCancelled()
                     if j["kind"] == "text":
@@ -4047,9 +4396,20 @@ class Backend(QObject):
                                     else "Connection lost — waiting for Ollama to return…")
                             self.translationProgress.emit(uid, line)
                         try:
+                            def chunk_text(i, piece, ji=ji):
+                                with ck_lock:
+                                    ckpt["job"] = ji
+                                    ckpt["chunks"].append(piece)
+                                save_ck()
                             outputs.append(plug_translator.translate_long(
                                 j["text"], lang, model, progress=prog_text, cancelled=cancel.is_set,
-                                instructions=instructions, cancel=cancel, on_wait=wait_text))
+                                instructions=instructions, cancel=cancel, on_wait=wait_text,
+                                on_chunk=chunk_text, resume_chunks=resume_chunks))
+                            with ck_lock:
+                                ckpt["outputs"] = list(outputs)
+                                ckpt["chunks"] = []
+                                ckpt["job"] = ji + 1
+                            save_ck()
                         except plug_translator.TranslationCancelled as c:
                             if c.partial.strip():
                                 outputs.append(c.partial.strip())
@@ -4086,9 +4446,15 @@ class Backend(QObject):
                         self.translationProgress.emit(uid, line)
                     stopped = None
                     try:
+                        def chunk_file(i, piece, ji=ji):
+                            with ck_lock:
+                                ckpt["job"] = ji
+                                ckpt["chunks"].append(piece)
+                            save_ck()
                         translated = plug_translator.translate_long(
                             content, lang, model, progress=prog_file, cancelled=cancel.is_set,
-                            instructions=instructions, cancel=cancel, on_wait=wait_file)
+                            instructions=instructions, cancel=cancel, on_wait=wait_file,
+                            on_chunk=chunk_file, resume_chunks=resume_chunks)
                     except plug_translator.TranslationCancelled as c:
                         stopped = c
                         translated = c.partial
@@ -4151,6 +4517,12 @@ class Backend(QObject):
                         outputs[-1] += f"\n\nPDF export failed ({save_error}); saved as text instead."
                     elif save_error:
                         outputs[-1] += f"\n\nCould not save the translation: {save_error}"
+                    with ck_lock:
+                        ckpt["outputs"] = list(outputs)
+                        ckpt["notes"] = list(notes)
+                        ckpt["chunks"] = []
+                        ckpt["job"] = ji + 1
+                    save_ck()
                 self.translationDone.emit(uid, True, "\n\n".join(outputs), "\n".join(notes) + f"\x00{lang}\x00{model}")
             except Exception as e:
                 msg = str(e) or e.__class__.__name__
@@ -4189,6 +4561,8 @@ class Backend(QObject):
         lang = parts[1] if len(parts) > 1 else ""
         model = parts[2] if len(parts) > 2 else ""
         self._translate_cancel = None
+        if not self._tasks_closing:
+            self._task_drop_uid(uid, "translate")
         idx = next((i for i, m in enumerate(self.msgs.items) if m.get("uid") == uid), -1)
         self._set_busy(False)
         if idx < 0:
@@ -4240,6 +4614,8 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "user", "kind": "audio", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True})
         self._persist()
+        self._task_put({"id": f"audio-{uid}", "type": "audio", "chat_id": self._active_cid(), "uid": uid,
+                        "path": path, "asr": bool(self._get_tr())})
         self._run_analysis(uid, path, self._get_tr())
         self._restart_if_generating()
         return True
@@ -4423,6 +4799,7 @@ class Backend(QObject):
         self._pull_reply = r
         self._pull_buf = b""
         self._pull_state = {"active": True, "model": name, "status": "starting…", "progress": 0.0, "error": "", "done": False}
+        self._task_put({"id": "download-ollama", "type": "download", "skill": "ollama", "model": name})
         self.pullStateChanged.emit()
 
         def parse(chunk):
@@ -4465,6 +4842,8 @@ class Backend(QObject):
                 self.noticeOccurred.emit(f"Pulled {name}.")
                 self.refreshModelMenu()
             self._pull_reply = None
+            if not (self._tasks_closing and cancelled):
+                self._task_drop("download-ollama")
             r.deleteLater()
         r.readyRead.connect(ready)
         r.finished.connect(finished)
@@ -4517,6 +4896,8 @@ class Backend(QObject):
                 w.indexFailed.emit(uid or "", str(e) or e.__class__.__name__)
 
         threading.Thread(target=job, daemon=True, name="project-index").start()
+        self._task_put({"id": "index-" + hashlib.sha1(root.encode()).hexdigest()[:12], "type": "index",
+                        "chat_id": self._active_cid(), "uid": uid or "", "root": root})
 
     def _folder_card_uids(self, root):
         root = str(Path(root).resolve())
@@ -4577,6 +4958,7 @@ class Backend(QObject):
                 self._on_index_done_here(uid, stats)
 
     def _on_index_done_here(self, uid, stats):
+        self._task_drop("index-" + hashlib.sha1(str(stats.get("root") or "").encode()).hexdigest()[:12])
         stats = stats or {}
         root = stats.get("root") or ""
         files = int(stats.get("files") or 0)
@@ -4703,6 +5085,7 @@ class Backend(QObject):
         else:
             self._patch_saved(res.get("chat_id"), uid, fields)
         self._analysis_chats.pop(uid, None)
+        self._task_drop_uid(uid, "audio")
         self._emit_busy_chats()
         self.analysisFinished.emit(uid, "")
 
@@ -4722,6 +5105,8 @@ class Backend(QObject):
             self.msgs.update_uid(uid, card=c)
             self._persist()
         self._analysis_chats.pop(uid, None)
+        if not self._tasks_closing:
+            self._task_drop_uid(uid, "audio")
         self._emit_busy_chats()
         self.analysisFinished.emit(uid, err)
 
@@ -4739,12 +5124,26 @@ class Backend(QObject):
             pass
 
     @Slot(str)
+    def _note_download_task(self, skill, snap):
+        """Remember an active model download so the next start can resume its .part file."""
+        if not getattr(self, "_tasks_enabled", False):
+            return
+        tid = f"download-{skill}"
+        state = (snap or {}).get("state")
+        if state in ("downloading", "waiting_network"):
+            if tid not in self._tasks:
+                self._task_put({"id": tid, "type": "download", "skill": skill, "model": snap.get("model") or ""})
+        elif state in ("done", "cancelled", "error") and not (self._tasks_closing and state == "cancelled"):
+            self._task_drop(tid)
+
     def reanalyze(self, uid):
         i, c = self._card(uid)
         if c is None or c.get("state") == "analyzing":
             return
         c.update(state="analyzing", progress=0.0, stage="Queued", error="")
         self.msgs.update_uid(uid, card=c)
+        self._task_put({"id": f"audio-{uid}", "type": "audio", "chat_id": self._active_cid(), "uid": uid,
+                        "path": c["path"], "asr": bool(self._get_tr())})
         self._run_analysis(uid, c["path"], self._get_tr())
 
     @Slot(str)
