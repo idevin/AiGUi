@@ -424,9 +424,12 @@ Item {
         title: qsTr("Attach file")
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            qsTr("Supported files (*.pdf *.docx *.doc *.odt *.rtf *.xlsx *.xls *.ods *.csv *.pptx *.ppt *.odp *.epub *.fb2 *.txt *.md *.srt *.vtt *.html *.htm *.xml *.json *.eml *.py *.js *.ts *.yml *.yaml *.qml *.c *.cpp *.h *.go *.rs *.java *.sh *.css *.png *.jpg *.jpeg *.webp *.gif *.svg *.wav *.flac *.mp3 *.ogg *.m4a)"),
-            qsTr("Documents (*.pdf *.docx *.doc *.odt *.rtf *.xlsx *.xls *.ods *.csv *.tsv *.pptx *.ppt *.odp *.epub *.fb2 *.txt *.md *.srt *.vtt *.html *.htm *.xml *.eml)"),
-            qsTr("All files (*)")
+            qsTr("All files (*)"),
+            qsTr("Documents (*.pdf *.docx *.doc *.odt *.rtf *.epub)"),
+            qsTr("Spreadsheets & slides (*.xlsx *.xls *.ods *.pptx *.ppt *.odp)"),
+            qsTr("Text & subtitles (*.txt *.md *.csv *.html *.srt *.vtt)"),
+            qsTr("Images (*.png *.jpg *.jpeg *.webp *.gif)"),
+            qsTr("Audio (*.mp3 *.wav *.ogg *.m4a *.flac)")
         ]
         onAccepted: view.attachUrls(selectedFiles)
     }
