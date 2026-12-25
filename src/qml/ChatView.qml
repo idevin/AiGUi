@@ -408,7 +408,7 @@ Item {
                             glyphScale: 0.70
                             buttonSize: 42
                             accent: showSend && input.text.trim().length > 0
-                            enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
+                            enabled: backend.busy || input.text.trim().length > 0
                             opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
                             Behavior on opacity { NumberAnimation { duration: 160 } }
                             onClicked: backend.busy ? backend.stop() : view.sendInput()

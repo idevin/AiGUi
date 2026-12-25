@@ -40,7 +40,7 @@ Item {
         objectName: "retryBesideMessage"
         visible: !backend.busy && msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile
         anchors.right: body.left
-        anchors.rightMargin: Kirigami.Units.smallSpacing
+        anchors.rightMargin: Kirigami.Units.smallSpacing + 10
         anchors.verticalCenter: body.verticalCenter
         buttonSize: Math.round(Kirigami.Units.gridUnit * 1.25)
         glyphScale: 0.78
@@ -72,7 +72,7 @@ Item {
                       : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
                       : msg.isFolder ? (folderCard.item ? folderCard.item.implicitHeight : 0)
                       : msg.isFile ? (fileCard.item ? fileCard.item.implicitHeight : 0)
-                      : msg.isUser ? userBubble.height : assistantCol.implicitHeight
+                      : msg.isUser ? userBubble.height : assistantCol.implicitHeight + assistantCol.y
 
         // ----- attached audio file -----
         Loader {
@@ -259,6 +259,8 @@ Item {
         ColumnLayout {
             id: assistantCol
             visible: !msg.isUser && !msg.isImage
+            // Leave room under the user bubble (and its glow) while generating.
+            y: msg.streaming ? 10 : 0
             readonly property bool headerVisible: assistantHeader.visible
             readonly property bool thinkVisible: thinkBox.visible
             width: parent.width

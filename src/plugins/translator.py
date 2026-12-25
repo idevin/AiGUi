@@ -1,6 +1,7 @@
 """Translator: translate text with the local Ollama chat model."""
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import socket
@@ -9,7 +10,9 @@ import urllib.request
 
 from . import Plugin
 
-OLLAMA = "http://127.0.0.1:11434"
+import os
+OLLAMA = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
+import ollama_wait
 
 # Live streaming responses, so Stop can close them from the GUI thread at once.
 _active_lock = threading.Lock()
@@ -51,6 +54,7 @@ def _read_response(r, stream, cancel):
     if not stream:
         return json.loads(r.read().decode())
     pieces = []
+    finished = False
     try:
         for raw in r:
             if cancel is not None and cancel.is_set():
@@ -65,10 +69,16 @@ def _read_response(r, stream, cancel):
             if part.get("error"):
                 raise RuntimeError(str(part["error"])[:200])
             pieces.append(((part.get("message") or {}).get("content") or ""))
-    except (OSError, ValueError, AttributeError) as e:
+            if part.get("done"):
+                finished = True
+    except (OSError, ValueError, AttributeError, http.client.HTTPException) as e:
         if cancel is not None and cancel.is_set():
             raise TranslationCancelled()
-        raise RuntimeError(f"Ollama connection failed ({e})")
+        raise ollama_wait.TransientError(f"Ollama connection failed ({e})")
+    if not finished:
+        if cancel is not None and cancel.is_set():
+            raise TranslationCancelled()
+        raise ollama_wait.TransientError("Ollama connection closed before the answer finished")
     return {"message": {"content": "".join(pieces)}}
 
 
@@ -121,11 +131,18 @@ def translate(text, language, model, timeout=180, instructions="", cancel=None):
             if attempt == 0 and "think" in msg.lower():
                 body.pop("think", None)
                 continue
-            raise RuntimeError(msg[:200] or str(e))
+            err = ollama_wait.classify_http(e.code, msg[:200] or str(e))
+            raise err
+        except ollama_wait.TransientError:
+            raise
         except OSError as e:
             if cancel is not None and cancel.is_set():
                 raise TranslationCancelled()
-            raise RuntimeError(f"Ollama is not reachable ({e})")
+            raise ollama_wait.TransientError(f"Ollama is not reachable ({e})")
+        except http.client.HTTPException as e:
+            if cancel is not None and cancel.is_set():
+                raise TranslationCancelled()
+            raise ollama_wait.TransientError(f"Ollama connection lost ({e})")
     out = ((data.get("message") or {}).get("content") or "")
     out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
     if not out:
@@ -334,7 +351,7 @@ def split_chunks(text, size=3000):
 
 
 def translate_long(text, language, model, progress=None, cancelled=lambda: False, instructions="",
-                   cancel=None, on_chunk=None):
+                   cancel=None, on_chunk=None, on_wait=None):
     """Translate text of any length chunk by chunk.
 
     progress(done, total, elapsed_seconds) is called before each chunk.
@@ -354,10 +371,21 @@ def translate_long(text, language, model, progress=None, cancelled=lambda: False
         lead = c[:len(c) - len(c.lstrip())]
         trail = c[len(c.rstrip()):]
         if c.strip():
-            try:
-                piece = lead + translate(c, language, model, instructions=instructions, cancel=cancel) + trail
-            except TranslationCancelled:
-                raise TranslationCancelled("".join(out), done, len(chunks))
+            while True:
+                try:
+                    piece = lead + translate(c, language, model, instructions=instructions, cancel=cancel) + trail
+                    break
+                except TranslationCancelled:
+                    raise TranslationCancelled("".join(out), done, len(chunks))
+                except Exception as e:
+                    if not ollama_wait.is_transient_exception(e):
+                        raise
+                    if on_wait:
+                        on_wait(i, len(chunks))
+                    if not ollama_wait.wait_for_ollama(OLLAMA, cancel):
+                        raise TranslationCancelled("".join(out), done, len(chunks))
+                    if progress:
+                        progress(i, len(chunks), time.monotonic() - started)
         else:
             piece = c
         out.append(piece)

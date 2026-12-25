@@ -23,6 +23,7 @@ import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
+import ollama_wait  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
@@ -1422,7 +1423,7 @@ class Backend(QObject):
                 return
             self.generateImage(prompt)
             return
-        if not self._current_model:
+        if not self._current_model and self._status == "online":
             self.errorOccurred.emit("No model selected. Is Ollama running?")
             return
         if not self._chat:
@@ -1495,6 +1496,7 @@ class Backend(QObject):
         self._body = body
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
         self._aborted, self._t0 = False, time.time()
+        self._stream_done = False
         self._stats = ""
         self._tool_calls = []
         req = QNetworkRequest(QUrl(OLLAMA + "/api/chat"))
@@ -1530,6 +1532,7 @@ class Backend(QObject):
             self._thinking += t
             delta += c
             if o.get("done"):
+                self._stream_done = True
                 n, d = o.get("eval_count", 0), o.get("eval_duration", 0)
                 if n and d:
                     self._stats = f"{n} tokens · {n / (d / 1e9):.1f} tok/s"
@@ -1630,13 +1633,22 @@ class Backend(QObject):
         if delta:
             self.streamUpdated.emit(delta)
         err = ""
+        status = r.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        net_err = r.error()
         if self._aborted:
             err = ""
-        elif r.error() != QNetworkReply.NetworkError.NoError or self._err:
+        elif net_err != QNetworkReply.NetworkError.NoError or self._err:
             err = self._err or r.errorString()
         self._reply = None
         r.deleteLater()
         if getattr(self, "_restart_silent", False):
+            return
+        if (not err and not self._aborted and not self._stream_done and not self._err
+                and (self._body or {}).get("stream", True)):
+            err = "Ollama connection closed before the answer finished"
+            net_err = QNetworkReply.NetworkError.RemoteHostClosedError
+        if err and not self._aborted and self._chat_error_is_transient(net_err, status, err):
+            self._wait_then_resume_chat()
             return
         # model without thinking support: retry without the think parameter
         if err and "think" in err.lower() and "think" in (self._body or {}):
@@ -2077,6 +2089,78 @@ class Backend(QObject):
             self.replyFinished.emit(ans, "")
         return True
 
+    def _chat_error_is_transient(self, net_err, status, err):
+        try:
+            code = int(status) if status is not None else 0
+        except (TypeError, ValueError):
+            code = 0
+        if code in (400, 401, 403, 404):
+            return False
+        if code in ollama_wait.TRANSIENT_HTTP:
+            return True
+        low = (err or "").lower()
+        if "not found" in low or "invalid" in low or "unsupported" in low:
+            return False
+        NE = QNetworkReply.NetworkError
+        transient = {NE.ConnectionRefusedError, NE.RemoteHostClosedError, NE.HostNotFoundError,
+                     NE.TimeoutError, NE.TemporaryNetworkFailureError, NE.NetworkSessionFailedError,
+                     NE.BackgroundRequestNotAllowedError, NE.UnknownNetworkError, NE.ProxyConnectionRefusedError,
+                     NE.ProxyConnectionClosedError, NE.ProxyNotFoundError, NE.ProxyTimeoutError,
+                     NE.UnknownProxyError, NE.SslHandshakeFailedError}
+        if net_err in transient:
+            return True
+        if net_err == NE.NoError and self._err:
+            # Ollama reported an error inside the stream (e.g. model runner crashed): retry later.
+            return any(k in low for k in ("loading", "unavailable", "connection", "eof", "timeout"))
+        return net_err != NE.NoError and code == 0
+
+    def _show_chat_status(self, line):
+        if self.msgs.items and self.msgs.items[-1].get("msgRole") == "assistant":
+            self.msgs.update_last(msgText=line, segments=split_segments(line), streaming=True, errorText="")
+
+    def _wait_then_resume_chat(self):
+        started = bool(self._content or self._thinking)
+        line = "Connection lost — waiting for Ollama to return…" if started else "Waiting for connection to Ollama…"
+        self.render_timer.stop()
+        # drop the broken partial fragment; the resumed answer starts clean
+        self._content, self._thinking, self._buf = "", "", b""
+        self._show_chat_status(line)
+        self._set_busy(True)
+        self._chat_wait_active = True
+        self._chat_wait_token = getattr(self, "_chat_wait_token", 0) + 1
+        token = self._chat_wait_token
+        self._chat_wait_step = 0
+        self._chat_wait_line = line
+        QTimer.singleShot(0, lambda: self._poll_chat_wait(token))
+
+    def _poll_chat_wait(self, token):
+        if token != getattr(self, "_chat_wait_token", 0) or not getattr(self, "_chat_wait_active", False):
+            return
+        def done(r):
+            if token != self._chat_wait_token or not self._chat_wait_active:
+                return
+            ok = r.error() == QNetworkReply.NetworkError.NoError
+            if ok:
+                self._chat_wait_active = False
+                body = dict(self._body or {})
+                if not self._current_model and body.get("model"):
+                    pass
+                self._start(body)
+                return
+            delay = ollama_wait.BACKOFF[min(self._chat_wait_step, len(ollama_wait.BACKOFF) - 1)]
+            self._chat_wait_step += 1
+            QTimer.singleShot(int(delay * 1000), lambda: self._poll_chat_wait(token))
+        self._get("/api/version", done, timeout=3000)
+
+    def _finish_chat_wait_stopped(self):
+        self.render_timer.stop()
+        if self.msgs.items and self.msgs.items[-1].get("msgRole") == "assistant":
+            self.msgs.update_last(msgText="", segments=[], streaming=False, stats="stopped")
+        self._set_waiting(False)
+        self._set_busy(False)
+        self._persist()
+        self.replyFinished.emit("", "")
+
     @Slot()
     def stop(self):
         """Stop whatever is running in this chat: chat generation, tools, translation, image generation."""
@@ -2086,6 +2170,11 @@ class Backend(QObject):
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
+        if getattr(self, "_chat_wait_active", False):
+            self._chat_wait_active = False
+            self._chat_wait_token += 1
+            self._finish_chat_wait_stopped()
+            return
         if self._reply is not None:
             self._aborted = True
             self._reply.abort()
@@ -2480,10 +2569,14 @@ class Backend(QObject):
                             line = progress_line(done, total, elapsed)
                             if line:
                                 self.translationProgress.emit(uid, line)
+                        def wait_text(i, total):
+                            line = (f"Connection lost at part {i + 1}/{total} — waiting to resume…" if total > 1
+                                    else "Connection lost — waiting for Ollama to return…")
+                            self.translationProgress.emit(uid, line)
                         try:
                             outputs.append(plug_translator.translate_long(
                                 j["text"], lang, model, progress=prog_text, cancelled=cancel.is_set,
-                                instructions=instructions, cancel=cancel))
+                                instructions=instructions, cancel=cancel, on_wait=wait_text))
                         except plug_translator.TranslationCancelled as c:
                             if c.partial.strip():
                                 outputs.append(c.partial.strip())
@@ -2514,11 +2607,15 @@ class Backend(QObject):
                         if line:
                             self.translationProgress.emit(uid, line)
 
+                    def wait_file(i, total):
+                        line = (f"Connection lost at part {i + 1}/{total} — waiting to resume…" if total > 1
+                                else "Connection lost — waiting for Ollama to return…")
+                        self.translationProgress.emit(uid, line)
                     stopped = None
                     try:
                         translated = plug_translator.translate_long(
                             content, lang, model, progress=prog_file, cancelled=cancel.is_set,
-                            instructions=instructions, cancel=cancel)
+                            instructions=instructions, cancel=cancel, on_wait=wait_file)
                     except plug_translator.TranslationCancelled as c:
                         stopped = c
                         translated = c.partial
