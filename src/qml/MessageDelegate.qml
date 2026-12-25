@@ -138,7 +138,8 @@ Item {
             width: parent.width
             height: msg.editing ? editCol.implicitHeight + Kirigami.Units.largeSpacing * 2
                                 : userText.contentHeight + Kirigami.Units.largeSpacing * 2
-            radius: Kirigami.Units.largeSpacing * 1.5
+            // Same corner radius as the Panel fill underneath, so the edit outline follows the bubble exactly.
+            radius: Theme.surface("user").radius
             color: "transparent"
             Panel { kind: "user"; anchors.fill: parent; z: -1 }
             Rectangle {
