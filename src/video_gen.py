@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 import image_gen as ig
+import model_download as md
 
 COMFY_URL = ig.DEFAULT_URL
 COMFY_DIR = Path(os.environ.get("AIGUI_COMFY_DIR") or (Path.home() / "AIGUI" / "ComfyUI"))
@@ -149,7 +150,7 @@ class Downloader:
         self._thread = None
         self._cancel = threading.Event()
         self.model_id = ""
-        self.state = "idle"      # idle | downloading | done | cancelled | error
+        self.state = "idle"      # idle | downloading | waiting_network | done | cancelled | error
         self.file = ""
         self.done_bytes = 0
         self.total_bytes = 0
@@ -243,23 +244,61 @@ class Downloader:
         self._emit(True, model_id, "done")
 
     def _download_one(self, f, finished_before, cancel):
+        """Download one file, resuming its .part. Network drops keep the .part and wait/retry forever."""
         dest = file_path(f)
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
-        have = part.stat().st_size if part.exists() else 0
+        attempt = 0
+        while True:
+            if cancel.is_set():
+                raise VideoCancelled()
+            have = part.stat().st_size if part.exists() else 0
+            progressed = False
+            try:
+                got, _progressed = self._fetch_once(f, part, have, finished_before, cancel)
+            except VideoCancelled:
+                raise
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and have:  # already complete?
+                    part.replace(dest)
+                    return have
+                if not md.is_transient_http(e.code):
+                    raise VideoError(f"Download failed for {f['name']}: HTTP {e.code}") from e
+                progressed = False
+            except Exception as e:
+                if md.is_disk_error(e) or not md.is_network_error(e):
+                    raise
+                progressed = False
+            else:
+                part.replace(dest)
+                self._set_state("downloading")
+                return got
+            # Transient problem: keep the .part file, show "Waiting for network…" and retry.
+            now_have = part.stat().st_size if part.exists() else 0
+            progressed = now_have > have
+            if progressed:
+                attempt = 0  # bytes flowed since the last wait: start the backoff over
+            with self._lock:
+                self.state = md.WAITING_STATE
+            self._emit(True)
+            delay = md.backoff_delay(attempt)
+            attempt += 1
+            if md.wait_cancelable(cancel, delay):
+                raise VideoCancelled()
+
+    def _set_state(self, state):
+        with self._lock:
+            if self.state != state and self.state not in ("cancelled", "error", "done"):
+                self.state = state
+
+    def _fetch_once(self, f, part, have, finished_before, cancel):
+        """One HTTP attempt. Returns (bytes of this file, progressed). Raises on errors."""
         headers = {"User-Agent": "AiGUi-video-skill"}
         if have:
             headers["Range"] = f"bytes={have}-"
         req = urllib.request.Request(f["url"], headers=headers)
-        try:
-            resp = urllib.request.urlopen(req, timeout=30)
-        except urllib.error.HTTPError as e:
-            if e.code == 416 and have:  # already complete?
-                part.replace(dest)
-                return have
-            raise VideoError(f"Download failed for {f['name']}: HTTP {e.code}") from e
-        except urllib.error.URLError as e:
-            raise VideoError(f"Download failed for {f['name']}: {e.reason}") from e
+        resp = urllib.request.urlopen(req, timeout=md.READ_TIMEOUT)
+        progressed = False
         with resp:
             status = getattr(resp, "status", 200)
             if have and status != 206:
@@ -270,24 +309,31 @@ class Downloader:
             with self._lock:
                 if total_file and self.total_bytes:
                     self.total_bytes += total_file - int(f["size"])
+                if self.state == md.WAITING_STATE:
+                    self.state = "downloading"
             got = have
             with open(part, mode) as out:
                 while True:
                     if cancel.is_set():
                         out.flush()
                         raise VideoCancelled()
-                    buf = resp.read(self.chunk)
+                    # read1: return bytes that already arrived, so a timeout keeps them in the .part
+                    buf = resp.read1(self.chunk) if hasattr(resp, "read1") else resp.read(self.chunk)
                     if not buf:
                         break
                     out.write(buf)
                     got += len(buf)
+                    progressed = True
                     with self._lock:
                         self.done_bytes = finished_before + got
+                        if self.state == md.WAITING_STATE:
+                            self.state = "downloading"
                     self._emit()
+                out.flush()
         if total_file and got < total_file:
-            raise VideoError(f"Download of {f['name']} ended early ({fmt_mb(got)} of {fmt_mb(total_file)})")
-        part.replace(dest)
-        return got
+            raise md.TransientDownloadError(
+                f"Download of {f['name']} ended early ({fmt_mb(got)} of {fmt_mb(total_file)})")
+        return got, progressed
 
 
 # ------------------------------------------------------------------ prompts / frames

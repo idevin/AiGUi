@@ -128,6 +128,8 @@ class MusicPlugin(Plugin):
         model = self.get("model")
         label = mg.model_info(model)["label"]
         if snap.get("running") and snap.get("model") == model:
+            if snap.get("state") == "waiting_network":
+                return True, f"Waiting for network… ({snap.get('percent', 0)}%)"
             return True, (f"Downloading {snap.get('file', '')} {snap.get('percent', 0)}% "
                           f"({mg.fmt_mb(snap.get('done'))} / {mg.fmt_mb(snap.get('total'))})…")
         if snap.get("state") == "error" and snap.get("model") == model:
@@ -143,7 +145,9 @@ class MusicPlugin(Plugin):
         snap = host.music_download_snapshot() if hasattr(host, "music_download_snapshot") else {}
         model = self.get("model")
         missing = mg.missing_files(model)
-        if snap.get("running") and snap.get("model") == model:
+        if snap.get("running") and snap.get("model") == model and snap.get("state") == "waiting_network":
+            state, text = "waiting_network", f"Waiting for network… ({snap.get('percent', 0)}%)"
+        elif snap.get("running") and snap.get("model") == model:
             state, text = "downloading", (f"Downloading {snap.get('file', '')} {snap.get('percent', 0)}% "
                                           f"({mg.fmt_mb(snap.get('done'))} / {mg.fmt_mb(snap.get('total'))})…")
         elif snap.get("state") == "error" and snap.get("model") == model:
@@ -153,5 +157,5 @@ class MusicPlugin(Plugin):
         else:
             need = sum(f["size"] for f in missing)
             state, text = "missing", f"Not downloaded ({mg.fmt_mb(need)})"
-        return {"state": state, "text": text, "percent": int(snap.get("percent") or 0) if state == "downloading" else 0,
+        return {"state": state, "text": text, "percent": int(snap.get("percent") or 0) if state in ("downloading", "waiting_network") else 0,
                 "model": model, "size": mg.fmt_mb(mg.model_size(model))}

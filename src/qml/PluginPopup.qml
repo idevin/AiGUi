@@ -302,7 +302,7 @@ QQC2.Popup {
                             Layout.preferredHeight: 8
                             radius: 4
                             color: videoPanel.dl.state === "ready" ? "#5fd38a"
-                                 : videoPanel.dl.state === "downloading" ? Theme.accent
+                                 : (videoPanel.dl.state === "downloading" || videoPanel.dl.state === "waiting_network") ? Theme.accent
                                  : videoPanel.dl.state === "error" ? "#e05a5a" : Qt.rgba(1, 1, 1, 0.3)
                         }
                         QQC2.Label {
@@ -315,7 +315,7 @@ QQC2.Popup {
                         }
                         AppButton {
                             objectName: "videoDownloadCancel"
-                            visible: videoPanel.dl.state === "downloading"
+                            visible: videoPanel.dl.state === "downloading" || videoPanel.dl.state === "waiting_network"
                             text: qsTr("Cancel")
                             onClicked: backend.cancelVideoDownload()
                         }
@@ -328,7 +328,7 @@ QQC2.Popup {
                         }
                     }
                     QQC2.ProgressBar {
-                        visible: videoPanel.dl.state === "downloading"
+                        visible: videoPanel.dl.state === "downloading" || videoPanel.dl.state === "waiting_network"
                         Layout.fillWidth: true
                         from: 0
                         to: 100
@@ -376,7 +376,7 @@ QQC2.Popup {
                             Layout.preferredHeight: 8
                             radius: 4
                             color: musicPanel.dl.state === "ready" ? "#5fd38a"
-                                 : musicPanel.dl.state === "downloading" ? Theme.accent
+                                 : (musicPanel.dl.state === "downloading" || musicPanel.dl.state === "waiting_network") ? Theme.accent
                                  : musicPanel.dl.state === "error" ? "#e05a5a" : Qt.rgba(1, 1, 1, 0.3)
                         }
                         QQC2.Label {
@@ -389,7 +389,7 @@ QQC2.Popup {
                         }
                         AppButton {
                             objectName: "musicDownloadCancel"
-                            visible: musicPanel.dl.state === "downloading"
+                            visible: musicPanel.dl.state === "downloading" || musicPanel.dl.state === "waiting_network"
                             text: qsTr("Cancel")
                             onClicked: backend.cancelMusicDownload()
                         }
@@ -402,7 +402,7 @@ QQC2.Popup {
                         }
                     }
                     QQC2.ProgressBar {
-                        visible: musicPanel.dl.state === "downloading"
+                        visible: musicPanel.dl.state === "downloading" || musicPanel.dl.state === "waiting_network"
                         Layout.fillWidth: true
                         from: 0
                         to: 100

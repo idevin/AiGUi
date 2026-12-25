@@ -2653,7 +2653,9 @@ class Backend(QObject):
         uid = job["uid"]
         if self._video_cancel is not None and self._video_cancel.is_set():
             return
-        if snap.get("state") == "downloading":
+        if snap.get("state") == "waiting_network":
+            self._video_status(uid, f"Waiting for network… ({snap.get('percent', 0)}%)")
+        elif snap.get("state") == "downloading":
             self._video_status(uid, f"Downloading video model {snap.get('percent', 0)}% "
                                     f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
         elif snap.get("state") == "done" or vg.model_ready(job["model"]):
@@ -2880,7 +2882,9 @@ class Backend(QObject):
         uid = job["uid"]
         if self._music_cancel is not None and self._music_cancel.is_set():
             return
-        if snap.get("state") == "downloading":
+        if snap.get("state") == "waiting_network":
+            self._music_status(uid, f"Waiting for network… ({snap.get('percent', 0)}%)")
+        elif snap.get("state") == "downloading":
             self._music_status(uid, f"Downloading music model {snap.get('percent', 0)}% "
                                     f"({mg.fmt_mb(snap.get('done'))} / {mg.fmt_mb(snap.get('total'))})…")
         elif snap.get("state") == "done" or mg.model_ready(job["model"]):

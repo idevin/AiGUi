@@ -109,6 +109,8 @@ class VideoPlugin(Plugin):
         model = self.get("model")
         label = vg.model_info(model)["label"]
         if snap.get("running") and snap.get("model") == model:
+            if snap.get("state") == "waiting_network":
+                return True, f"Waiting for network… ({snap.get('percent', 0)}%)"
             return True, (f"Downloading {snap.get('file', '')} {snap.get('percent', 0)}% "
                           f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
         if snap.get("state") == "error" and snap.get("model") == model:
@@ -124,7 +126,9 @@ class VideoPlugin(Plugin):
         snap = host.video_download_snapshot() if hasattr(host, "video_download_snapshot") else {}
         model = self.get("model")
         missing = vg.missing_files(model)
-        if snap.get("running") and snap.get("model") == model:
+        if snap.get("running") and snap.get("model") == model and snap.get("state") == "waiting_network":
+            state, text = "waiting_network", f"Waiting for network… ({snap.get('percent', 0)}%)"
+        elif snap.get("running") and snap.get("model") == model:
             state, text = "downloading", (f"Downloading {snap.get('file', '')} {snap.get('percent', 0)}% "
                                           f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
         elif snap.get("state") == "error" and snap.get("model") == model:
@@ -134,5 +138,5 @@ class VideoPlugin(Plugin):
         else:
             need = sum(f["size"] for f in missing)
             state, text = "missing", f"Not downloaded ({vg.fmt_mb(need)})"
-        return {"state": state, "text": text, "percent": int(snap.get("percent") or 0) if state == "downloading" else 0,
+        return {"state": state, "text": text, "percent": int(snap.get("percent") or 0) if state in ("downloading", "waiting_network") else 0,
                 "model": model, "size": vg.fmt_mb(vg.model_size(model))}
