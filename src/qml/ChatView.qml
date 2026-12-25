@@ -68,9 +68,28 @@ Item {
             if (backend.attachPath(urls[i].toString())) n++
         if (n > 0) { view.stick = true; input.forceActiveFocus() }
     }
+    function bottomY() {
+        return Math.max(list.originY, list.originY + list.contentHeight - list.height)
+    }
+    // Pin straight to the bottom with no animation. While a reply streams, the content
+    // height changes every tick; an animation restarted on each change kept chasing a
+    // moving target and made the view drift and bounce.
+    property bool pinning: false
+    function pinBottom() {
+        if (scrollAnim.running) scrollAnim.stop()
+        const target = view.bottomY()
+        if (Math.abs(list.contentY - target) > 0.01) {
+            view.pinning = true
+            list.contentY = target
+            view.pinning = false
+        }
+    }
+    function updateStick() {
+        view.stick = list.atYEnd || (list.contentY + list.height >= list.originY + list.contentHeight - Kirigami.Units.gridUnit * 2)
+    }
     function scrollToEnd(animated) {
-        const target = Math.max(list.originY, list.originY + list.contentHeight - list.height)
-        if (!animated) { list.contentY = target; return }
+        const target = view.bottomY()
+        if (!animated) { view.pinBottom(); return }
         if (Math.abs(list.contentY - target) < 1) return
         scrollAnim.to = target
         scrollAnim.restart()
@@ -178,12 +197,19 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                     delegate: MessageDelegate {}
 
-                    onContentYChanged: {
-                        if (!scrollAnim.running && (moving || dragging || flicking || !atYEnd))
-                            view.stick = atYEnd || (contentY + height >= originY + contentHeight - Kirigami.Units.gridUnit * 2)
-                    }
-                    onContentHeightChanged: if (view.stick) view.scrollToEnd(true)
-                    onCountChanged: if (view.stick) Qt.callLater(view.scrollToEnd, true)
+                    // Only the user decides whether the view follows the bottom: scrolling up
+                    // releases it, coming back to the bottom re-enables it. Programmatic pins
+                    // and content growth never change it.
+                    onMovementEnded: view.updateStick()
+                    onDragEnded: view.updateStick()
+                    onFlickEnded: view.updateStick()
+                    // Wheel scrolling changes contentY without always starting a movement, so any
+                    // contentY change that we did not make ourselves re-evaluates following.
+                    onContentYChanged: if (!view.pinning && !scrollAnim.running) view.updateStick()
+                    onContentHeightChanged: if (view.stick) view.pinBottom()
+                    onHeightChanged: if (view.stick) view.pinBottom()
+                    onCountChanged: if (view.stick) Qt.callLater(view.pinBottom)
+
                 }
             }
 

@@ -56,7 +56,7 @@ Item {
     // appearance: fade + slide
     opacity: isNew ? 0 : 1
     transform: Translate { id: shift; y: msg.isNew ? Kirigami.Units.gridUnit : 0 }
-    Component.onCompleted: if (isNew) { appear.start(); messagesModel.markSeen(index) }
+    Component.onCompleted: { msg.syncSegments(); if (isNew) { appear.start(); messagesModel.markSeen(index) } }
     ParallelAnimation {
         id: appear
         NumberAnimation { target: msg; property: "opacity"; to: 1; duration: Kirigami.Units.longDuration * 1.3; easing.type: Easing.OutCubic }
@@ -794,20 +794,29 @@ Item {
             }
 
             // ----- answer: markdown + code blocks -----
+            // Stable copy of msg.segments. The backend hands QML a brand-new JS array on every
+            // streaming tick, and assigning a new array to Repeater.model destroys and recreates
+            // every row (each new row is laid out once at width 0, thousands of pixels tall,
+            // before it gets its real width). Syncing rows in place keeps the existing Text and
+            // code items alive while the answer streams in.
             Repeater {
                 id: answerRepeater
-                model: msg.segments
+                objectName: "answerRepeater"
+                model: segmentModel
                 delegate: Item {
                     id: seg
-                    required property var modelData
-                    readonly property bool isCode: modelData.type === "code"
+                    required property int index
+                    required property string segType
+                    required property string segText
+                    required property string segLang
+                    readonly property bool isCode: segType === "code"
                     Layout.fillWidth: true
                     implicitHeight: isCode ? code.implicitHeight : md.implicitHeight
                     TextEdit {
                         id: md
                         visible: !seg.isCode
                         width: parent.width - (msg.showStopInAnswer && index === 0 ? stopRow.reservedWidth : 0)
-                        text: seg.isCode ? "" : seg.modelData.text
+                        text: seg.isCode ? "" : seg.segText
                         textFormat: TextEdit.MarkdownText
                         readOnly: true
                         selectByMouse: true
@@ -823,8 +832,8 @@ Item {
                         id: code
                         visible: seg.isCode
                         width: parent.width
-                        code: seg.isCode ? seg.modelData.text : ""
-                        lang: seg.isCode ? seg.modelData.lang : ""
+                        code: seg.isCode ? seg.segText : ""
+                        lang: seg.isCode ? seg.segLang : ""
                     }
                 }
             }
@@ -861,6 +870,28 @@ Item {
             }
         }
     }
+
+        ListModel { id: segmentModel }
+        function syncSegments() {
+            const src = msg.segments || []
+            const n = src.length
+            for (let i = 0; i < n; ++i) {
+                const s = src[i] || ({})
+                const t = s.type || "text"
+                const txt = s.text || ""
+                const lang = s.lang || ""
+                if (i >= segmentModel.count) {
+                    segmentModel.append({ "segType": t, "segText": txt, "segLang": lang })
+                    continue
+                }
+                const cur = segmentModel.get(i)
+                if (cur.segType !== t) segmentModel.setProperty(i, "segType", t)
+                if (cur.segText !== txt) segmentModel.setProperty(i, "segText", txt)
+                if (cur.segLang !== lang) segmentModel.setProperty(i, "segLang", lang)
+            }
+            while (segmentModel.count > n)
+                segmentModel.remove(segmentModel.count - 1)
+        }
 
     // Small Stop button on the same row as the thinking dots / "Translating part …" progress text,
     // right-aligned, while this chat is generating or translating.
@@ -901,6 +932,10 @@ Item {
         }
     }
 
+    Connections {
+        target: msg
+        function onSegmentsChanged() { msg.syncSegments() }
+    }
     Connections {
         target: backend
         function onEditingMessageIndexChanged() {
