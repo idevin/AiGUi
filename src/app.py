@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 import os
 import re
+from urllib.parse import quote
 import shutil
 import sys
 import threading
@@ -449,6 +450,18 @@ def split_segments(text):
     if rest.strip():
         segs.append({"type": "text", "text": rest.strip("\n"), "lang": ""})
     return segs
+
+
+def saved_file_link(path):
+    """Markdown link to a saved local file: [filename](file:// URL with spaces and Unicode percent-encoded)."""
+    p = Path(path)
+    try:
+        uri = p.resolve().as_uri()
+    except (OSError, ValueError):
+        uri = "file://" + quote(str(p))
+    label = p.name.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+    return f"[{label}]({uri})"
+
 
 
 def split_think(content):
@@ -4109,7 +4122,7 @@ class Backend(QObject):
                         summary = [head, "",
                                    f"Translation stopped after {stopped.done} of {stopped.total} parts."]
                         if saved:
-                            summary.append(f"Partial translation saved: {saved}")
+                            summary.append(f"Partial translation saved: {saved_file_link(saved)}")
                         outputs.append("\n".join(summary))
                         if saved:
                             notes.append(f"Partial translation saved: {saved}")
@@ -4123,14 +4136,14 @@ class Backend(QObject):
                         block = [head, "",
                                  f"Translated {n_parts} of {n_parts} parts, {len(translated):,} characters.".replace(",", " ")]
                         if saved:
-                            block.append(f"Saved: {saved}")
+                            block.append(f"Saved: {saved_file_link(saved)}")
                         block += ["", "Beginning:", "", excerpt]
                         outputs.append("\n".join(block))
                     else:
                         outputs.append((head + "\n\n" if len(jobs) > 1 or jobs[0]["kind"] == "text" else "")
                                        + translated.strip())
                         if saved:
-                            outputs[-1] += f"\n\nSaved: {saved}"
+                            outputs[-1] += f"\n\nSaved: {saved_file_link(saved)}"
                     if saved:
                         notes.append(f"Saved: {saved}")
                     if save_error and saved:

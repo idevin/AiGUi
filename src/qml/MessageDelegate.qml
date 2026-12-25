@@ -834,7 +834,11 @@ Item {
                         selectedTextColor: Kirigami.Theme.highlightedTextColor
                         selectionColor: Theme.accent
                         font: Theme.defaultFont
-                        onLinkActivated: (link) => Qt.openUrlExternally(link)
+                        onLinkActivated: (link) => {
+                            // Saved files (for example a translation) open with the default application.
+                            if (link.indexOf("file:") === 0) backend.openFile(link)
+                            else Qt.openUrlExternally(link)
+                        }
                         HoverHandler { cursorShape: md.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                     }
                     CodeBlock {
