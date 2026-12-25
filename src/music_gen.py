@@ -376,14 +376,21 @@ def ace15_workflow(tags, lyrics, seconds, seed, fmt="mp3", audio_name="", denois
                    bpm=120, prefix="aigui_music/ace15"):
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": ACE15_UNET, "weight_dtype": "default"}},
-        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": ACE15_TE, "type": "ace", "device": "default"}},
+        # ComfyUI loads a single qwen_0.6b file as the Anima encoder, which returns no ACE-Step
+        # lyric embeddings, and KSampler then fails with "'NoneType' object has no attribute 'shape'".
+        # The dual loader with type "ace" builds the ACE-Step 1.5 encoder (0.6b alone is supported).
+        "2": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": ACE15_TE, "clip_name2": ACE15_TE, "type": "ace", "device": "default"}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": ACE15_VAE}},
         "4": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 3.0}},
         "5": {"class_type": "TextEncodeAceStepAudio1.5",
               "inputs": {"clip": ["2", 0], "tags": tags, "lyrics": lyrics or "", "seed": int(seed),
                          "bpm": int(bpm), "duration": float(seconds), "timesignature": "4",
                          "language": language or "en", "keyscale": "C major",
-                         "generate_audio_codes": not audio_name,
+                         # Audio codes need the separate ACE-Step 1.5 LM (qwen 1.7b/4b), which is
+                         # not installed; without it the encoder fails with
+                         # "'NoneType' object has no attribute 'device'".
+                         "generate_audio_codes": False,
                          # Required by ComfyUI 0.46.0 (TextEncodeAceStepAudio1.5); node defaults.
                          "cfg_scale": 2.0, "temperature": 0.85, "top_p": 0.9, "top_k": 0, "min_p": 0.0}},
         "6": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["5", 0]}},

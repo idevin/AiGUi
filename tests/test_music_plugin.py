@@ -57,7 +57,7 @@ class WorkflowTests(unittest.TestCase):
         wf = mg.build_workflow("ace15", "synthwave", "", 30, 1, "mp3", "in.wav", 0.75)
         c = self.classes(wf)
         for n in ("LoadAudio", "VAEEncodeAudio", "KSampler", "VAEDecodeAudio", "SaveAudioMP3",
-                  "TextEncodeAceStepAudio1.5", "CLIPLoader"):
+                  "TextEncodeAceStepAudio1.5", "DualCLIPLoader"):
             self.assertIn(n, c)
         self.assertEqual(wf["9"]["inputs"]["denoise"], 0.75)
         self.assertEqual(wf["2"]["inputs"]["type"], "ace")
@@ -296,6 +296,19 @@ class DownloadTests(unittest.TestCase):
 
 # Required inputs of every node used by the music workflows, from ComfyUI 0.46.0 /object_info.
 COMFY_046_INPUTS = {
+ "DualCLIPLoader": {
+  "required": [
+   "clip_name1",
+   "clip_name2",
+   "type"
+  ],
+  "known": [
+   "clip_name1",
+   "clip_name2",
+   "device",
+   "type"
+  ]
+ },
  "CLIPLoader": {
   "required": [
    "clip_name",
@@ -604,8 +617,28 @@ class ComfyValidationTests(unittest.TestCase):
             self.assertEqual(enc["top_p"], 0.9)
             self.assertEqual(enc["top_k"], 0)
             self.assertEqual(enc["min_p"], 0.0)
-            self.assertEqual(enc["generate_audio_codes"], not audio)
+            # The ACE-Step 1.5 LM (qwen 1.7b/4b) is not installed, so audio codes stay off.
+            self.assertIs(enc["generate_audio_codes"], False)
             self.assertIn(enc["language"], ("en",))
+
+
+    def test_ace15_uses_dual_clip_loader_for_ace_encoder(self):
+        """A single CLIPLoader of qwen_0.6b_ace15 loads the Anima encoder, which returns no
+        ACE-Step lyric embeddings; KSampler then fails with 'NoneType' object has no attribute 'shape'.
+        The dual loader with type "ace" builds the ACE-Step 1.5 encoder from the 0.6b file alone."""
+        for audio in ("", "in.wav"):
+            with self.subTest(audio=audio or "t2m"):
+                wf = mg.build_workflow("ace15", "gabber", "", 30, 7, "mp3", audio, 0.55)
+                classes = mg.workflow_classes(wf)
+                self.assertNotIn("CLIPLoader", classes)
+                loader = wf["2"]
+                self.assertEqual(loader["class_type"], "DualCLIPLoader")
+                self.assertEqual(loader["inputs"]["clip_name1"], mg.ACE15_TE)
+                self.assertEqual(loader["inputs"]["clip_name2"], mg.ACE15_TE)
+                self.assertEqual(loader["inputs"]["type"], "ace")
+                enc = next(n for n in wf.values() if n["class_type"] == "TextEncodeAceStepAudio1.5")
+                self.assertEqual(enc["inputs"]["clip"], ["2", 0])
+                self.assertIs(enc["inputs"]["generate_audio_codes"], False)
 
 
 if __name__ == "__main__":
