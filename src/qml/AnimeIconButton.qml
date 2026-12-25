@@ -15,6 +15,8 @@ QQC2.ToolButton {
     property int buttonSize: 0
     // Crimson filled look (used by the Send button once there is text).
     property bool accent: false
+    // Subtle look: no filled circle while idle, only a light background on hover.
+    property bool subtle: false
 
     readonly property bool reduceMotion: !!(Qt.styleHints && Qt.styleHints.prefersReducedMotion)
     readonly property bool lit: previewState === 1 || (previewState === 0 && hovered)
@@ -36,11 +38,12 @@ QQC2.ToolButton {
     background: Rectangle {
         radius: width / 2
         color: btn.accent ? (btn.down ? Theme.accentHover : btn.lit ? Qt.lighter(Theme.accent, 1.12) : Theme.accent)
+             : btn.subtle ? (btn.down ? Qt.rgba(1, 1, 1, 0.16) : btn.lit ? Qt.rgba(1, 1, 1, 0.10) : "transparent")
              : btn.buttonSize > 0 ? (btn.down ? Qt.rgba(1, 1, 1, 0.18) : btn.lit ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.09))
              : btn.down ? Qt.rgba(1, 1, 1, 0.16)
              : btn.lit ? Qt.rgba(1, 1, 1, 0.10)
              : Qt.rgba(1, 1, 1, 0.05)
-        border.width: 1
+        border.width: (btn.subtle && !btn.lit && !btn.accent) ? 0 : 1
         border.color: btn.accent ? Qt.rgba(1, 1, 1, 0.14)
                     : btn.lit ? Theme.accent
                               : Qt.rgba(1, 1, 1, 0.10)

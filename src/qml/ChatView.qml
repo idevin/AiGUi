@@ -297,16 +297,46 @@ Item {
                         Layout.rightMargin: 8
                         Layout.bottomMargin: 8
                         spacing: 2
+                        // Three dots: opens the Attach file / Attach folder menu.
                         QQC2.ToolButton {
                             id: attachBtn
                             objectName: "attachButton"
                             Layout.alignment: Qt.AlignVCenter
-                            icon.name: "mail-attachment"
+                            implicitWidth: 29
+                            implicitHeight: 29
+                            padding: 0
+                            hoverEnabled: true
                             display: QQC2.AbstractButton.IconOnly
-                            text: qsTr("Attach file or folder")
+                            text: qsTr("Attach…")
+                            Accessible.name: qsTr("Attach…")
                             QQC2.ToolTip.visible: hovered && !attachMenu.visible
-                            QQC2.ToolTip.text: qsTr("Attach a file or a folder (Ctrl+O)")
+                            QQC2.ToolTip.delay: 400
+                            QQC2.ToolTip.text: qsTr("Attach…")
                             onClicked: attachMenu.visible ? attachMenu.close() : attachMenu.open()
+                            background: Rectangle {
+                                radius: width / 2
+                                color: attachBtn.down ? Qt.rgba(1, 1, 1, 0.16)
+                                     : (attachBtn.hovered || attachMenu.visible) ? Qt.rgba(1, 1, 1, 0.10)
+                                     : "transparent"
+                                border.width: (attachBtn.hovered || attachMenu.visible) ? 1 : 0
+                                border.color: Qt.rgba(1, 1, 1, 0.12)
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                            }
+                            contentItem: Item {
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 3
+                                    Repeater {
+                                        model: 3
+                                        Rectangle {
+                                            width: 4
+                                            height: 4
+                                            radius: 2
+                                            color: (attachBtn.hovered || attachMenu.visible) ? "#ffffff" : "#d6d6da"
+                                        }
+                                    }
+                                }
+                            }
 
                             QQC2.Popup {
                                 id: attachMenu
@@ -383,44 +413,26 @@ Item {
                                     spacing: 2
                                     AttachMenuItem {
                                         objectName: "attachFileItem"
-                                        text: qsTr("File")
+                                        text: qsTr("Attach file…")
                                         iconSource: (typeof attachFileIconPath !== "undefined") ? attachFileIconPath : ""
                                         onClicked: { attachMenu.close(); fileDialog.open() }
                                     }
                                     AttachMenuItem {
                                         objectName: "attachFolderItem"
-                                        text: qsTr("Folder")
+                                        text: qsTr("Attach folder…")
                                         iconSource: (typeof attachFolderIconPath !== "undefined") ? attachFolderIconPath : ""
                                         onClicked: { attachMenu.close(); folderDialog.open() }
                                     }
                                 }
                             }
                         }
-                        QQC2.ToolButton {
-                            objectName: "imageButton"
-                            Layout.alignment: Qt.AlignVCenter
-                            icon.name: "folder-image"
-                            display: QQC2.AbstractButton.IconOnly
-                            text: qsTr("Generate image")
-                            enabled: !backend.busy && input.text.trim().length > 0
-                            QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
-                                                                    : qsTr("ComfyUI is offline — start the comfyui service")
-                            onClicked: {
-                                const t = input.text.trim()
-                                if (t.length === 0 || backend.busy)
-                                    return
-                                view.stick = true
-                                backend.generateImage(t)
-                                input.text = ""
-                            }
-                        }
                         AnimeIconButton {
                             id: enhanceBtn
                             objectName: "enhancePromptButton"
                             Layout.alignment: Qt.AlignVCenter
-                            buttonSize: 34
-                            glyphScale: 0.66
+                            buttonSize: 29
+                            glyphScale: 0.55
+                            subtle: true
                             iconSource: (typeof enhanceIconPath !== "undefined") ? enhanceIconPath : ""
                             text: backend.enhancing ? qsTr("Cancel enhancing") : qsTr("Enhance prompt")
                             enabled: backend.enhancing || (!backend.busy && input.text.trim().length > 0)
@@ -492,6 +504,25 @@ Item {
                                 }
                                 enhanceStatus.note = ""
                                 input.forceActiveFocus()
+                            }
+                        }
+                        QQC2.ToolButton {
+                            objectName: "imageButton"
+                            Layout.alignment: Qt.AlignVCenter
+                            icon.name: "folder-image"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: qsTr("Generate image")
+                            enabled: !backend.busy && input.text.trim().length > 0
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
+                                                                    : qsTr("ComfyUI is offline — start the comfyui service")
+                            onClicked: {
+                                const t = input.text.trim()
+                                if (t.length === 0 || backend.busy)
+                                    return
+                                view.stick = true
+                                backend.generateImage(t)
+                                input.text = ""
                             }
                         }
                         Item { Layout.fillWidth: true }
