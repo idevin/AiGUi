@@ -20,6 +20,7 @@ Rectangle {
 
     implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
     radius: Kirigami.Units.largeSpacing
+    clip: true
     color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.07)
     border.width: 1
     border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
@@ -36,6 +37,7 @@ Rectangle {
         id: col
         anchors.fill: parent
         anchors.margins: Kirigami.Units.largeSpacing
+        Layout.minimumWidth: 0
         spacing: Kirigami.Units.smallSpacing * 2
 
         RowLayout {
@@ -76,8 +78,10 @@ Rectangle {
                     objectName: "musicCardTitle"
                     text: card.done ? card.fileName : (card.info.title || card.info.prompt || qsTr("Music"))
                     font.weight: Font.DemiBold
-                    elide: Text.ElideMiddle
+                    // The title can be a long multi-line prompt while generating: wrap it inside the card.
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                 }
                 QQC2.Label {
                     objectName: "musicCardStatus"
@@ -95,6 +99,7 @@ Rectangle {
                     opacity: 0.7
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                 }
             }
         }
@@ -149,12 +154,14 @@ Rectangle {
             wrapMode: Text.Wrap
             color: Kirigami.Theme.negativeTextColor
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
         }
 
         ColumnLayout {
             id: promptInfo
             visible: card.done && !!(card.info.sentPrompt || card.info.enhancedPrompt)
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 2
             property bool expanded: false
             QQC2.Label {
@@ -176,6 +183,7 @@ Rectangle {
                 opacity: 0.8
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
             }
             QQC2.Label {
                 visible: promptInfo.expanded && !!card.info.enhanced && !!(card.info.originalPrompt)
@@ -185,6 +193,7 @@ Rectangle {
                 opacity: 0.5
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
             }
         }
 
@@ -195,6 +204,7 @@ Rectangle {
             opacity: 0.5
             elide: Text.ElideMiddle
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
         }
 
         RowLayout {
