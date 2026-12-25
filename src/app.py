@@ -24,10 +24,12 @@ import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
 import ollama_wait  # noqa: E402
+import video_gen as vg  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
+from plugins import video as plug_video  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -148,6 +150,7 @@ DATA = _default_data_dir()
 CHATS = DATA / "chats"
 SETTINGS = DATA / "settings.json"
 IMAGES = DATA / "images"
+VIDEOS = DATA / "videos"
 migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
@@ -376,6 +379,10 @@ class Worker(QObject):
     comfyStatus = Signal(bool)
     imageDone = Signal(str, object)
     imageFailed = Signal(str, str)
+    videoProgress = Signal(str, float, str)
+    videoDone = Signal(str, object)
+    videoFailed = Signal(str, str)
+    videoDownload = Signal(object)
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
     indexDone = Signal(str, object)
     indexFailed = Signal(str, str)
@@ -456,6 +463,8 @@ def _classify_attachment(path: Path):
         return "audio"
     if ext in IMAGE_EXTS:
         return "image"
+    if ext in vg.VIDEO_EXTS:
+        return "video"
     if ext in TEXT_EXTS or path.name.lower() in TEXT_NAMES:
         return "text"
     if doc_reader.format_of(path) == "document":
@@ -746,6 +755,12 @@ class Backend(QObject):
         self.worker.comfyStatus.connect(self._on_comfy_status)
         self.worker.imageDone.connect(self._on_image_done)
         self.worker.imageFailed.connect(self._on_image_failed)
+        self.worker.videoProgress.connect(self._on_video_progress)
+        self.worker.videoDone.connect(self._on_video_done)
+        self.worker.videoFailed.connect(self._on_video_failed)
+        self.worker.videoDownload.connect(self._on_video_download)
+        self._video_cancel = None
+        self._video_downloader = vg.Downloader(on_change=lambda snap: self.worker.videoDownload.emit(snap))
         self._image_model = "flux-schnell"
         self._image_size = "1024"
         self._image_steps = ig.MODELS["flux-schnell"]["default_steps"]
@@ -783,6 +798,8 @@ class Backend(QObject):
         CHATS.mkdir(parents=True, exist_ok=True)
         IMAGES.mkdir(parents=True, exist_ok=True)
         self._load_settings()
+        if self._plugins.enabled("video"):
+            self._video_ensure_download()
         self._load_index()
         self.render_timer = QTimer(self)
         self.render_timer.setSingleShot(True)
@@ -1434,6 +1451,8 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
         if self._maybe_translate_turn(text):
             return
+        if self._maybe_video_turn(text):
+            return
         self._launch_from_history()
 
     def _ensure_chat(self):
@@ -1887,6 +1906,9 @@ class Backend(QObject):
         if (again.get("kind") or "text") == "text" and text and self._maybe_translate_turn(text):
             self._persist()
             return
+        if (again.get("kind") or "text") == "text" and text and self._maybe_video_turn(text):
+            self._persist()
+            return
         self._launch_from_history()
 
     @Slot(int)
@@ -2170,6 +2192,13 @@ class Backend(QObject):
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
+        if self._video_cancel is not None:
+            self._video_cancel.set()
+            ig.interrupt()
+            waiting = getattr(self, "_video_waiting", None)
+            if waiting:
+                self._video_waiting = None
+                self._finish_video(waiting["uid"], None, "stopped")
         if getattr(self, "_chat_wait_active", False):
             self._chat_wait_active = False
             self._chat_wait_token += 1
@@ -2413,6 +2442,229 @@ class Backend(QObject):
         self.imageFinished.emit(uid, err or "generation failed")
 
 
+    # ---------- video skill ----------
+    def video_download_snapshot(self):
+        return self._video_downloader.snapshot()
+
+    def _video_model(self):
+        p = self._plugins.get("video")
+        m = p.get("model") if p is not None else vg.DEFAULT_MODEL
+        return m if m in vg.MODELS else vg.DEFAULT_MODEL
+
+    def _video_ensure_download(self):
+        model = self._video_model()
+        if vg.model_ready(model):
+            return False
+        return self._video_downloader.start(model)
+
+    def _on_video_download(self, snap):
+        self.pluginsChanged.emit()
+        job = getattr(self, "_video_waiting", None)
+        if not job:
+            return
+        if snap.get("model") != job["model"]:
+            return
+        uid = job["uid"]
+        if self._video_cancel is not None and self._video_cancel.is_set():
+            return
+        if snap.get("state") == "downloading":
+            self._video_status(uid, f"Downloading video model {snap.get('percent', 0)}% "
+                                    f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
+        elif snap.get("state") == "done" or vg.model_ready(job["model"]):
+            self._video_waiting = None
+            self._run_video_job(job)
+        elif snap.get("state") in ("error", "cancelled"):
+            if self._video_downloader.running and self._video_downloader.model_id == job["model"]:
+                return  # a newer download of the same model is running
+            self._video_waiting = None
+            msg = ("Video model download failed: " + (snap.get("error") or "")) if snap.get("state") == "error" \
+                else "Video model download was cancelled."
+            self._finish_video(uid, None, msg)
+
+    @Slot()
+    def cancelVideoDownload(self):
+        self._video_downloader.cancel()
+
+    @Slot()
+    def retryVideoDownload(self):
+        if self._plugins.enabled("video"):
+            self._video_downloader.start(self._video_model())
+
+    def _turn_attachments(self):
+        items = self.msgs.items
+        end = len(items) - 1
+        start = end
+        while start > 0:
+            m = items[start - 1]
+            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
+                start -= 1
+            else:
+                break
+        images, videos = [], []
+        for m in items[start:end]:
+            c = m.get("card") or {}
+            if (m.get("kind") or "") == "file" and c.get("path"):
+                if c.get("fileKind") == "image":
+                    images.append(c["path"])
+                elif c.get("fileKind") == "video":
+                    videos.append(c["path"])
+        return images, videos
+
+    def _maybe_video_turn(self, text):
+        if not self._plugins.enabled("video"):
+            return False
+        images, videos = self._turn_attachments()
+        if text.startswith("/video"):
+            pass
+        elif not plug_video.is_video_request(text, has_video=bool(videos), has_image=bool(images)):
+            return False
+        p = self._plugins.get("video")
+        model = self._video_model()
+        style = plug_video.detect_style(text) or p.get("style") or "default"
+        seconds = float(p.get("duration") or 3)
+        m = re.search(r"(\d+)\s*(?:s\b|sec|seconds?\b|сек\w*|с\b)", text.lower())
+        if m and 1 <= int(m.group(1)) <= 10 and not plug_video.is_edit_request(text, bool(videos)):
+            seconds = float(m.group(1))
+        try:
+            strength = float(p.get("strength") or 0.6)
+        except (TypeError, ValueError):
+            strength = 0.6
+        job = {"model": model, "style": style, "seconds": seconds, "strength": strength,
+               "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
+               "chat_model": self._current_model,
+               "prompt": plug_video.clean_prompt(text), "image": images[0] if images else "",
+               "video": videos[-1] if videos else "", "edit": None}
+        if videos and plug_video.is_edit_request(text, True):
+            job["kind"] = "edit"
+            job["edit"] = vg.parse_edit(text)
+        elif videos:
+            job["kind"] = "v2v"
+        elif images:
+            job["kind"] = "i2v"
+        else:
+            job["kind"] = "t2v"
+        if job["kind"] == "i2v" and "i2v" not in vg.model_info(model)["modes"]:
+            job["model"] = "ltx-2b"  # Wan 2.1 1.3B is text-to-video only
+        self._start_video(job)
+        return True
+
+    def _video_status(self, uid, line):
+        i, c = self._card(uid)
+        if c is not None and c.get("state") == "generating":
+            c.update(stage=line)
+            self.msgs.update_uid(uid, card=c)
+
+    def _start_video(self, job):
+        uid = uuid.uuid4().hex[:10]
+        VIDEOS.mkdir(parents=True, exist_ok=True)
+        dest = VIDEOS / f"{uid}.mp4"
+        labels = {"t2v": "Text to video", "i2v": "Image to video", "v2v": "Video restyle", "edit": "Video edit"}
+        info = vg.model_info(job["model"])
+        card = {"prompt": job["prompt"], "path": str(dest), "url": "", "poster": "", "posterUrl": "",
+                "model": job["model"], "label": "ffmpeg" if job["kind"] == "edit" else info["label"],
+                "mode": job["kind"], "modeLabel": labels[job["kind"]],
+                "style": (vg.STYLES.get(job["style"]) or {}).get("label", ""),
+                "width": 0, "height": 0, "duration": 0, "state": "generating", "progress": 0.0,
+                "stage": "Starting…", "error": "", "elapsed_s": 0,
+                "originalPrompt": job["prompt"], "enhancedPrompt": "", "enhanced": False}
+        self.msgs.append({"msgRole": "assistant", "kind": "video", "card": card, "uid": uid,
+                          "msgText": "", "segments": [], "isNew": True, "modelName": card["label"]})
+        self._persist()
+        self._set_busy(True)
+        self._video_cancel = threading.Event()
+        job.update(uid=uid, dest=str(dest))
+        if job["kind"] != "edit" and not vg.model_ready(job["model"]):
+            self._video_waiting = job
+            snap = self._video_downloader.snapshot()
+            if not (self._video_downloader.running and snap.get("model") == job["model"]):
+                self._video_downloader.start(job["model"])
+            snap = self._video_downloader.snapshot()
+            self._video_status(uid, f"Downloading video model {snap.get('percent', 0)}% "
+                                    f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
+            return
+        self._run_video_job(job)
+
+    def _run_video_job(self, job):
+        uid, dest, cancel = job["uid"], Path(job["dest"]), self._video_cancel
+        w = self.worker
+
+        def prog(frac, stage):
+            w.videoProgress.emit(uid, float(frac), str(stage))
+
+        def job_fn():
+            try:
+                if cancel is not None and cancel.is_set():
+                    raise vg.VideoCancelled("cancelled")
+                if job["kind"] == "edit":
+                    prog(0.05, "Editing video…")
+                    vg.edit_video(job["video"], dest, job["edit"], overlay_image=job["image"],
+                                  cancel=cancel, on_progress=prog)
+                    res = {"path": str(dest), **vg.probe(dest)}
+                else:
+                    used = job["prompt"]
+                    enhanced = False
+                    if job.get("enhance") and job.get("chat_model"):
+                        prog(0.01, "Enhancing the prompt…")
+                        used, enhanced = vg.enhance_prompt(job["prompt"], job["style"], job["chat_model"],
+                                                           mode=job["kind"], cancel=cancel)
+                    prog(0.03, "Generating video…")
+                    res = vg.generate(used, dest, model_id=job["model"], style=job["style"],
+                                      seconds=job["seconds"], mode=job["kind"], image_path=job["image"],
+                                      video_path=job["video"], strength=job["strength"],
+                                      on_progress=prog, cancel=cancel)
+                poster = vg.poster(dest, dest.with_suffix(".jpg"))
+                res["poster"] = str(poster) if poster else ""
+                if job["kind"] != "edit":
+                    res["enhancedPrompt"] = used if enhanced else ""
+                    res["enhanced"] = enhanced
+                    res["sentPrompt"] = vg.style_prompt(used, job["style"])
+                w.videoDone.emit(uid, res)
+            except vg.VideoCancelled:
+                w.videoFailed.emit(uid, "stopped")
+            except Exception as e:
+                if cancel is not None and cancel.is_set():
+                    w.videoFailed.emit(uid, "stopped")
+                else:
+                    w.videoFailed.emit(uid, str(e) or e.__class__.__name__)
+        threading.Thread(target=job_fn, daemon=True, name=f"video-{uid}").start()
+
+    def _on_video_progress(self, uid, frac, stage):
+        i, c = self._card(uid)
+        if c is not None and c.get("state") == "generating":
+            if stage.startswith("Step"):
+                stage = "Generating video… " + stage[0].lower() + stage[1:]
+            c.update(progress=frac, stage=stage)
+            self.msgs.update_uid(uid, card=c)
+
+    def _finish_video(self, uid, res, err):
+        self._video_cancel = None
+        self._set_busy(False)
+        i, c = self._card(uid)
+        if c is not None:
+            if res is not None:
+                path = res.get("path") or c.get("path", "")
+                poster = res.get("poster") or ""
+                c.update(state="done", progress=1.0, stage="Done", error="", path=path,
+                         url=QUrl.fromLocalFile(path).toString(), poster=poster,
+                         posterUrl=QUrl.fromLocalFile(poster).toString() if poster else "",
+                         enhancedPrompt=res.get("enhancedPrompt") or "", enhanced=bool(res.get("enhanced")),
+                         sentPrompt=res.get("sentPrompt") or "",
+                         width=res.get("width") or 0, height=res.get("height") or 0,
+                         duration=res.get("duration") or 0, elapsed_s=res.get("elapsed_s") or 0)
+            elif err == "stopped":
+                c.update(state="stopped", stage="Stopped", error="")
+            else:
+                c.update(state="error", stage="Failed", error=err or "video generation failed")
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+
+    def _on_video_done(self, uid, res):
+        self._finish_video(uid, res, "")
+
+    def _on_video_failed(self, uid, err):
+        self._finish_video(uid, None, err)
+
+
     # ---------- plugins (skills) ----------
     def _get_plugins(self):
         return self._plugins.describe(lambda n: QUrl.fromLocalFile(str(_icon(n))).toString() if n else "")
@@ -2423,6 +2675,11 @@ class Backend(QObject):
         if self._plugins.set_enabled(pid, bool(on)):
             if pid == "voice":
                 self.transcribeChanged.emit()
+            if pid == "video":
+                if on:
+                    self._video_ensure_download()
+                else:
+                    self._video_downloader.cancel()
             self.pluginsChanged.emit()
             self._save_settings()
 
@@ -2433,6 +2690,9 @@ class Backend(QObject):
             self.pluginsChanged.emit()
             if pid == "image":
                 self.imageGenChanged.emit()
+            if pid == "video" and key == "model" and self._plugins.enabled("video"):
+                self._video_ensure_download()
+            self.pluginsChanged.emit()
             self._save_settings()
 
     @Slot(str, str)
@@ -2765,9 +3025,9 @@ class Backend(QObject):
         kind = _classify_attachment(Path(path)) if path and os.path.isfile(path) else None
         if kind == "audio":
             return self.attachAudio(url)
-        if kind in ("text", "image"):
+        if kind in ("text", "image", "video"):
             return self.attachFile(url)
-        self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images or audio.")
+        self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images, videos or audio.")
         return False
 
     @Slot(str, result=bool)
@@ -2779,8 +3039,8 @@ class Backend(QObject):
             return False
         p = Path(path)
         kind = _classify_attachment(p)
-        if kind not in ("text", "image"):
-            self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images or audio.")
+        if kind not in ("text", "image", "video"):
+            self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images, videos or audio.")
             return False
         content, truncated = ("", False)
         if kind == "text":

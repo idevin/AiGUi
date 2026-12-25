@@ -154,7 +154,8 @@ class PluginManager:
             rows.append({"id": pid, "name": p.name, "description": p.description, "icon": icon_url(p.icon),
                          "enabled": self.enabled(pid), "statusOk": bool(ok), "status": status,
                          "fields": fields, "panel": p.panel,
-                         "tools": [t["function"]["name"] for t in p.tools]})
+                         "tools": [t["function"]["name"] for t in p.tools],
+                         "download": p.download_info() if hasattr(p, "download_info") else {}})
         return rows
 
 

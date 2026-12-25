@@ -429,7 +429,8 @@ Item {
             qsTr("Spreadsheets & slides (*.xlsx *.xls *.ods *.pptx *.ppt *.odp)"),
             qsTr("Text & subtitles (*.txt *.md *.csv *.html *.srt *.vtt)"),
             qsTr("Images (*.png *.jpg *.jpeg *.webp *.gif)"),
-            qsTr("Audio (*.mp3 *.wav *.ogg *.m4a *.flac)")
+            qsTr("Audio (*.mp3 *.wav *.ogg *.m4a *.flac)"),
+            qsTr("Videos (*.mp4 *.webm *.mov *.mkv *.avi *.m4v)")
         ]
         onAccepted: view.attachUrls(selectedFiles)
     }

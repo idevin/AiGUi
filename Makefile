@@ -15,7 +15,7 @@ all:
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py src/app_control.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py src/doc_reader.py src/pdf_export.py src/ollama_wait.py $(DESTDIR)$(APPDIR)/
+	install -m 0644 src/app.py src/app_control.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py src/doc_reader.py src/pdf_export.py src/ollama_wait.py src/video_gen.py $(DESTDIR)$(APPDIR)/
 	install -d $(DESTDIR)$(APPDIR)/plugins
 	install -m 0644 src/plugins/*.py $(DESTDIR)$(APPDIR)/plugins/
 	install -d $(DESTDIR)$(APPDIR)/vendor
@@ -28,7 +28,7 @@ install:
 	install -m 0644 src/qml/fonts/*.ttf src/qml/fonts/OFL-*.txt $(DESTDIR)$(APPDIR)/qml/fonts/
 	install -m 0644 data/ollama-kde.svg $(DESTDIR)$(APPDIR)/ollama-kde.svg
 	install -d $(DESTDIR)$(APPDIR)/icons
-	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg data/icons/attach-file.svg data/icons/attach-folder.svg data/icons/project-bot.svg data/icons/retry-anime.svg data/icons/menu-archive.svg data/icons/menu-unarchive.svg data/icons/menu-delete.svg data/icons/menu-copy.svg data/icons/tool-wrench.svg data/icons/think-bulb.svg data/icons/model-chip.svg data/icons/model-check.svg data/icons/model-info.svg data/icons/model-unload.svg data/icons/model-pull.svg data/icons/model-settings.svg data/icons/skill-translator.svg data/icons/skill-voice.svg data/icons/skill-image.svg $(DESTDIR)$(APPDIR)/icons/
+	install -m 0644 data/icons/new-chat-plus.svg data/icons/search-chats.svg data/icons/settings-gear.svg data/icons/empty-clock.svg data/icons/send-arrow.svg data/icons/send-stop.svg data/icons/attach-file.svg data/icons/attach-folder.svg data/icons/project-bot.svg data/icons/retry-anime.svg data/icons/menu-archive.svg data/icons/menu-unarchive.svg data/icons/menu-delete.svg data/icons/menu-copy.svg data/icons/tool-wrench.svg data/icons/think-bulb.svg data/icons/model-chip.svg data/icons/model-check.svg data/icons/model-info.svg data/icons/model-unload.svg data/icons/model-pull.svg data/icons/model-settings.svg data/icons/skill-translator.svg data/icons/skill-voice.svg data/icons/skill-image.svg data/icons/skill-video.svg $(DESTDIR)$(APPDIR)/icons/
 	install -D -m 0755 bin/ollama-kde $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	sed -i 's|/usr/share/ollama-kde|$(APPDIR)|' $(DESTDIR)$(PREFIX)/bin/ollama-kde
 	install -D -m 0644 data/ollama-kde.desktop $(DESTDIR)$(PREFIX)/share/applications/ollama-kde.desktop

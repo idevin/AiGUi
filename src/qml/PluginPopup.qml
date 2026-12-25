@@ -103,6 +103,7 @@ QQC2.Popup {
 
         QQC2.Label {
             Layout.fillWidth: true
+            Layout.maximumWidth: pop.availableWidth
             wrapMode: Text.Wrap
             opacity: 0.75
             font: Theme.smallFont
@@ -221,6 +222,77 @@ QQC2.Popup {
                 font: Theme.smallFont
                 opacity: 0.6
                 text: qsTr("Also: type /image <prompt> in the chat, or ask the model to draw something.")
+            }
+        }
+
+        // Video: model download status with Cancel / Retry.
+        ColumnLayout {
+            id: videoPanel
+            objectName: "videoPanel"
+            visible: pop.p !== null && pop.p.panel === "video"
+            Layout.fillWidth: true
+            spacing: 8
+            readonly property var dl: pop.p && pop.p.download ? pop.p.download : ({})
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: dlCol.implicitHeight + 20
+                radius: 12
+                color: Qt.rgba(1, 1, 1, 0.04)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.08)
+                ColumnLayout {
+                    id: dlCol
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: videoPanel.dl.state === "ready" ? "#5fd38a"
+                                 : videoPanel.dl.state === "downloading" ? Theme.accent
+                                 : videoPanel.dl.state === "error" ? "#e05a5a" : Qt.rgba(1, 1, 1, 0.3)
+                        }
+                        QQC2.Label {
+                            objectName: "videoDownloadStatus"
+                            text: qsTr("Model files: %1").arg(videoPanel.dl.text || "")
+                            font: Theme.smallFont
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        AppButton {
+                            objectName: "videoDownloadCancel"
+                            visible: videoPanel.dl.state === "downloading"
+                            text: qsTr("Cancel")
+                            onClicked: backend.cancelVideoDownload()
+                        }
+                        AppButton {
+                            objectName: "videoDownloadRetry"
+                            visible: videoPanel.dl.state === "error" || videoPanel.dl.state === "missing"
+                            enabled: pop.p ? pop.p.enabled : false
+                            text: videoPanel.dl.state === "error" ? qsTr("Retry") : qsTr("Download")
+                            onClicked: backend.retryVideoDownload()
+                        }
+                    }
+                    QQC2.ProgressBar {
+                        visible: videoPanel.dl.state === "downloading"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 100
+                        value: Number(videoPanel.dl.percent || 0)
+                    }
+                }
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: pop.availableWidth
+                wrapMode: Text.Wrap
+                font: Theme.smallFont
+                opacity: 0.6
+                text: qsTr("In chat: “generate a video of …” (text to video), attach an image and write “animate this image”, or attach a video and write “restyle this video as anime”. With a video attached you can also edit it: “trim from 1 to 3 s”, “speed up 2x”, “add text \"Hello\"”, “add the logo” (attach an image too), “pixel art filter”.")
             }
         }
 
