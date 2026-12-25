@@ -56,6 +56,16 @@ def clean_prompt(text):
     return t2 or t
 
 
+def parse_duration(text):
+    """Explicit clip length from the chat text ("10 секунд", "15s", "30 sec"), or 0 if none is given."""
+    t = (text or "").lower()
+    found = re.findall(r"(?<![\d.,:])(\d+)\s*(?:s\b|sec\b|secs\b|seconds?\b|сек\w*|с\b)", t)
+    vals = [int(v) for v in found if 1 <= int(v) <= 30]
+    if len(set(vals)) != 1:
+        return 0.0
+    return float(vals[0])
+
+
 def detect_style(text):
     t = (text or "").lower()
     if re.search(r"pixel|пиксель|пиксел", t):

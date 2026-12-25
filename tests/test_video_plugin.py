@@ -335,3 +335,164 @@ class EnhanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChainTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="aigui-chain-test-"))
+
+    def clip(self, name, seconds, color=None, fps=24):
+        p = self.dir / name
+        src = f"color=c={color}:size=320x240:rate={fps}" if color else f"testsrc=size=320x240:rate={fps}"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", src, "-t", str(seconds),
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)], check=True)
+        return p
+
+    def test_duration_choices(self):
+        self.assertEqual(vg.DURATIONS, ("2", "3", "5", "10", "15", "30"))
+        choices = next(s for s in pv.VideoPlugin.settings if s["key"] == "duration")["choices"]
+        self.assertEqual([c["label"] for c in choices], ["2 s", "3 s", "5 s", "10 s", "15 s", "30 s"])
+
+    def test_plan_segments(self):
+        self.assertEqual(vg.plan_segments(3), [3.0])
+        self.assertEqual(vg.plan_segments(5), [5.0])
+        self.assertEqual(vg.plan_segments(10), [5.0, 5.0])
+        self.assertEqual(vg.plan_segments(15), [5.0, 5.0, 5.0])
+        self.assertEqual(vg.plan_segments(30), [5.0] * 6)
+        self.assertEqual(vg.plan_segments(12), [5.0, 5.0, 2.0])
+
+    def test_parse_duration(self):
+        self.assertEqual(pv.parse_duration("сделай видео 10 секунд про кота"), 10.0)
+        self.assertEqual(pv.parse_duration("generate a 15s video of rain"), 15.0)
+        self.assertEqual(pv.parse_duration("30 sec video"), 30.0)
+        self.assertEqual(pv.parse_duration("video of a cat"), 0.0)
+        self.assertEqual(pv.parse_duration("video 5 s and 10 s"), 0.0)
+
+    def test_last_frame_extraction(self):
+        clip = self.clip("c.mp4", 2)
+        n = vg.frame_total(clip)
+        self.assertEqual(n, 48)
+        png = vg.extract_last_frame(clip, self.dir / "last.png")
+        self.assertTrue(png.is_file() and png.stat().st_size > 0)
+        ref = self.dir / "ref.png"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(clip), "-vf", f"select=eq(n\\,{n - 1})",
+                        "-frames:v", "1", str(ref)], check=True)
+        self.assertEqual(png.read_bytes(), ref.read_bytes())
+
+    def test_ltx_concat_drops_duplicate_first_frames(self):
+        a = self.clip("a.mp4", 2, "red")
+        b = self.clip("b.mp4", 2, "red")
+        c = self.clip("c.mp4", 2, "red")
+        out = vg.concat_drop_first([a, b, c], self.dir / "cat.mp4", 24)
+        self.assertEqual(vg.frame_total(out), 48 * 3 - 2)
+
+    def test_wan_xfade_stitch(self):
+        a = self.clip("a.mp4", 5, "red", fps=16)
+        b = self.clip("b.mp4", 5, "blue", fps=16)
+        out = vg.xfade_segments([a, b], self.dir / "xf.mp4", 16, 0.3)
+        self.assertAlmostEqual(vg.probe(out)["duration"], 9.7, delta=0.15)
+        self.assertEqual(vg.stitch_segments("wan-1.3b", [a], self.dir / "one.mp4"), self.dir / "one.mp4")
+
+    def _fake_one(self, calls, fail_on=None, cancel=None, cancel_on=None):
+        def fake(prompt, dest, model_id, style, seconds, mode, image_path, video_path, strength, seed, base,
+                 on_progress, cancel_):
+            calls.append({"mode": mode, "image": image_path, "seed": seed, "seconds": seconds, "style": style})
+            k = len(calls)
+            if on_progress:
+                on_progress(0.5, "Step 4 of 8")
+            if cancel_on == k and cancel is not None:
+                cancel.set()
+                raise vg.VideoCancelled("cancelled")
+            if fail_on == k:
+                raise vg.VideoError("boom")
+            fps = 24 if model_id == "ltx-2b" else 16
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            f"testsrc=size=320x240:rate={fps}", "-t", str(seconds), "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", str(dest)], check=True)
+            return Path(dest)
+        return fake
+
+    def _run(self, model, seconds, style="default", mode="t2v", image="", cancel=None, cancel_on=None, fail_on=None):
+        calls, prog = [], []
+        orig = vg._generate_one
+        vg._generate_one = self._fake_one(calls, fail_on, cancel, cancel_on)
+        try:
+            res = vg.generate_chained("cat", self.dir / "out.mp4", model, style, seconds, mode, image, 0.6, 100,
+                                      "http://x", lambda f, s: prog.append((f, s)), cancel)
+        finally:
+            vg._generate_one = orig
+        return res, calls, prog
+
+    def test_ltx_chain_uses_last_frame_i2v(self):
+        res, calls, prog = self._run("ltx-2b", 15)
+        self.assertEqual([c["mode"] for c in calls], ["t2v", "i2v", "i2v"])
+        self.assertTrue(calls[1]["image"].endswith(".png"))
+        self.assertEqual([c["seed"] for c in calls], [100, 101, 102])
+        self.assertFalse(res["partial"])
+        self.assertEqual(res["segments"], 3)
+        self.assertAlmostEqual(res["duration"], 15.0, delta=0.2)
+        self.assertTrue(any(s.startswith("Segment 2/3 · ") for _, s in prog))
+        self.assertTrue(any(s == "Stitching 3 segments…" for _, s in prog))
+        self.assertFalse(list(self.dir.glob("out_segments_*")))
+
+    def test_ltx_chain_starts_from_attached_image(self):
+        img = self.dir / "in.png"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red:size=64x64", "-frames:v", "1",
+                        str(img)], check=True)
+        res, calls, _ = self._run("ltx-2b", 10, mode="i2v", image=str(img))
+        self.assertEqual(calls[0]["mode"], "i2v")
+        self.assertEqual(calls[0]["image"], str(img))
+        self.assertEqual(calls[1]["mode"], "i2v")
+
+    def test_wan_chain_xfade(self):
+        res, calls, prog = self._run("wan-1.3b", 10)
+        self.assertEqual([c["mode"] for c in calls], ["t2v", "t2v"])
+        self.assertEqual([c["seed"] for c in calls], [100, 101])
+        self.assertAlmostEqual(res["duration"], 9.7, delta=0.2)
+
+    def test_pixel_style_applied_once_at_end(self):
+        seen = []
+        orig = vg.pixelate
+        vg.pixelate = lambda src, dest, *a, **k: seen.append(str(src)) or dest
+        try:
+            self._run("ltx-2b", 10, style="pixel")
+        finally:
+            vg.pixelate = orig
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].endswith("out.mp4"))
+
+    def test_stop_during_first_segment(self):
+        cancel = threading.Event()
+        with self.assertRaises(vg.VideoCancelled):
+            self._run("ltx-2b", 15, cancel=cancel, cancel_on=1)
+        self.assertFalse((self.dir / "out.mp4").exists())
+        self.assertFalse((self.dir / "out.partial.mp4").exists())
+        self.assertFalse(list(self.dir.glob("out_segments_*")))
+
+    def test_stop_after_first_segment_saves_partial(self):
+        cancel = threading.Event()
+        res, calls, _ = self._run("ltx-2b", 15, cancel=cancel, cancel_on=2)
+        self.assertTrue(res["partial"])
+        self.assertEqual(res["segments"], 1)
+        self.assertTrue(res["path"].endswith("out.partial.mp4"))
+        self.assertTrue(Path(res["path"]).is_file())
+        self.assertAlmostEqual(res["duration"], 5.0, delta=0.2)
+        self.assertFalse(list(self.dir.glob("out_segments_*")))
+
+    def test_single_pass_unchanged_for_short(self):
+        calls = []
+        orig_one, orig_chain = vg._generate_one, vg.generate_chained
+        orig_missing, orig_ping, orig_unload = vg.missing_files, vg.ig.ping, vg.ig.unload_ollama
+        vg._generate_one = self._fake_one(calls)
+        vg.generate_chained = lambda *a, **k: calls.append("chained")
+        vg.missing_files = lambda m: []
+        vg.ig.ping = lambda base: {"ok": True}
+        vg.ig.unload_ollama = lambda: None
+        try:
+            res = vg.generate("cat", self.dir / "short.mp4", "ltx-2b", seconds=5, seed=1)
+        finally:
+            vg._generate_one, vg.generate_chained = orig_one, orig_chain
+            vg.missing_files, vg.ig.ping, vg.ig.unload_ollama = orig_missing, orig_ping, orig_unload
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["seconds"], 5)
+        self.assertTrue(Path(res["path"]).is_file())

@@ -88,7 +88,9 @@ STYLES = {
                   "prompt": "cinematic shot, film lighting, shallow depth of field, detailed, high quality",
                   "negative": ""},
 }
-DURATIONS = ("2", "3", "5")
+DURATIONS = ("2", "3", "5", "10", "15", "30")
+SEGMENT_SECONDS = 5.0
+XFADE_SECONDS = 0.3
 BASE_NEGATIVE = "low quality, worst quality, blurry, distorted, watermark, text, jpeg artifacts"
 
 
@@ -598,6 +600,39 @@ def _wait_video(base, prompt_id, client_id, steps, on_progress, cancel, timeout=
     raise VideoError("Timed out waiting for ComfyUI")
 
 
+def _generate_one(prompt, dest, model_id, style, seconds, mode, image_path, video_path, strength, seed, base,
+                  on_progress, cancel):
+    """One ComfyUI pass (at most 5 s). Writes dest without style post-processing."""
+    info = model_info(model_id)
+    image_name = stage_input(image_path) if mode == "i2v" and image_path else ""
+    video_name = prepare_source_video(video_path, model_id, seconds) if mode == "v2v" and video_path else ""
+    wf = build_workflow(model_id, prompt, style, seconds, seed, mode, image_name, video_name, strength)
+    client_id = uuid.uuid4().hex
+    if on_progress:
+        on_progress(0.06, "Queued")
+    try:
+        submitted = ig._http_json("POST", ig._url(base, "/prompt"), {"prompt": wf, "client_id": client_id}, timeout=30)
+    except ig.ComfyOffline as e:
+        raise VideoError("ComfyUI is not running. Start the comfyui service and try again.") from e
+    except ig.ComfyError as e:
+        raise VideoError(str(e)) from e
+    prompt_id = submitted.get("prompt_id")
+    if not prompt_id:
+        raise VideoError(f"ComfyUI rejected the workflow: {submitted.get('node_errors') or submitted}")
+    meta = _wait_video(base, prompt_id, client_id, info["steps"], on_progress, cancel)
+    if on_progress:
+        on_progress(0.93, "Saving")
+    data = ig._download_output(base, meta)
+    Path(dest).write_bytes(data)
+    for n in (image_name, video_name):
+        if n:
+            try:
+                (INPUT_DIR / n).unlink()
+            except OSError:
+                pass
+    return Path(dest)
+
+
 def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=3, mode="t2v",
              image_path="", video_path="", strength=0.6, seed=None, base=COMFY_URL,
              on_progress=None, cancel=None):
@@ -619,33 +654,184 @@ def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=3, m
     ig.unload_ollama()
     if cancel is not None and cancel.is_set():
         raise VideoCancelled("cancelled")
-    image_name = stage_input(image_path) if mode == "i2v" and image_path else ""
-    video_name = prepare_source_video(video_path, model_id, seconds) if mode == "v2v" and video_path else ""
-    wf = build_workflow(model_id, prompt, style, seconds, seed, mode, image_name, video_name, strength)
-    client_id = uuid.uuid4().hex
-    if on_progress:
-        on_progress(0.06, "Queued")
-    try:
-        submitted = ig._http_json("POST", ig._url(base, "/prompt"), {"prompt": wf, "client_id": client_id}, timeout=30)
-    except ig.ComfyOffline as e:
-        raise VideoError("ComfyUI is not running. Start the comfyui service and try again.") from e
-    except ig.ComfyError as e:
-        raise VideoError(str(e)) from e
-    prompt_id = submitted.get("prompt_id")
-    if not prompt_id:
-        raise VideoError(f"ComfyUI rejected the workflow: {submitted.get('node_errors') or submitted}")
+    seconds = float(seconds)
+    if seconds > SEGMENT_SECONDS and mode != "v2v":
+        return generate_chained(prompt, dest, model_id, style, seconds, mode, image_path, strength, seed, base,
+                                on_progress, cancel)
+    if mode == "v2v":
+        seconds = min(seconds, SEGMENT_SECONDS)  # restyling an attached clip stays within one 5 s pass
     t0 = time.time()
-    meta = _wait_video(base, prompt_id, client_id, info["steps"], on_progress, cancel)
-    if on_progress:
-        on_progress(0.93, "Saving")
-    data = ig._download_output(base, meta)
-    dest.write_bytes(data)
+    _generate_one(prompt, dest, model_id, style, seconds, mode, image_path, video_path, strength, seed, base,
+                  on_progress, cancel)
     if style == "pixel":
         if on_progress:
             on_progress(0.96, "Sharpening pixel art")
         pixelate(dest, dest)
     return {"path": str(dest), "model": model_id, "label": info["label"], "seed": seed,
             "elapsed_s": round(time.time() - t0, 1), "mode": mode, **probe(dest)}
+
+
+# ------------------------------------------------------------------ multi-segment chaining
+
+def plan_segments(seconds, segment=SEGMENT_SECONDS):
+    """Split a duration into segments of at most `segment` seconds; the last one takes the remainder."""
+    seconds = float(seconds)
+    if seconds <= segment:
+        return [seconds]
+    n = int(-(-seconds // segment))
+    parts = [float(segment)] * (n - 1)
+    last = round(seconds - segment * (n - 1), 3)
+    parts.append(last if last > 0.05 else float(segment))
+    return parts
+
+
+def frame_total(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                              "stream=nb_read_frames", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=60)
+        return int((out.stdout or "0").strip().split(",")[0] or 0)
+    except Exception:
+        return 0
+
+
+def extract_last_frame(video, dest, cancel=None):
+    """Save the exact last frame of a clip as PNG."""
+    n = frame_total(video)
+    dest = Path(dest)
+    if n > 0:
+        _run_ffmpeg(["-i", str(video), "-vf", f"select=eq(n\\,{n - 1})", "-frames:v", "1",
+                     str(dest)], cancel)
+    if n <= 0 or not dest.exists():
+        _run_ffmpeg(["-sseof", "-0.2", "-i", str(video), "-update", "1", str(dest)], cancel)
+    if not dest.exists():
+        raise VideoError("Could not extract the last frame of the segment")
+    return dest
+
+
+def concat_drop_first(segments, dest, fps, cancel=None):
+    """Concatenate LTX segments, dropping the duplicated first frame of segments 2..N."""
+    args, parts = [], []
+    for i, seg in enumerate(segments):
+        args += ["-i", str(seg)]
+        if i == 0:
+            parts.append(f"[{i}:v]fps={fps},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+        else:
+            parts.append(f"[{i}:v]fps={fps},trim=start_frame=1,setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+    chain = "".join(f"[v{i}]" for i in range(len(segments)))
+    fc = ";".join(parts) + f";{chain}concat=n={len(segments)}:v=1:a=0[out]"
+    _run_ffmpeg([*args, "-filter_complex", fc, "-map", "[out]", "-c:v", "libx264", "-crf", "16",
+                 "-pix_fmt", "yuv420p", "-r", str(fps), str(dest)], cancel)
+    return Path(dest)
+
+
+def xfade_segments(segments, dest, fps, fade=XFADE_SECONDS, cancel=None):
+    """Stitch Wan segments with a smooth fade of `fade` seconds between neighbours."""
+    if len(segments) == 1:
+        shutil.copy2(segments[0], dest)
+        return Path(dest)
+    args, parts = [], []
+    durs = []
+    for i, seg in enumerate(segments):
+        args += ["-i", str(seg)]
+        parts.append(f"[{i}:v]fps={fps},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+        durs.append(probe(seg)["duration"] or SEGMENT_SECONDS)
+    prev = "v0"
+    total = durs[0]
+    for i in range(1, len(segments)):
+        f = min(fade, max(0.05, durs[i] / 2), max(0.05, total / 2))
+        offset = max(0.0, total - f)
+        label = f"x{i}"
+        parts.append(f"[{prev}][v{i}]xfade=transition=fade:duration={f:.3f}:offset={offset:.3f}[{label}]")
+        prev = label
+        total = total + durs[i] - f
+    fc = ";".join(parts)
+    _run_ffmpeg([*args, "-filter_complex", fc, "-map", f"[{prev}]", "-c:v", "libx264", "-crf", "16",
+                 "-pix_fmt", "yuv420p", "-r", str(fps), str(dest)], cancel)
+    return Path(dest)
+
+
+def stitch_segments(model_id, segments, dest, cancel=None):
+    fps = model_info(model_id)["fps"]
+    if len(segments) == 1:
+        shutil.copy2(segments[0], dest)
+        return Path(dest)
+    if model_info(model_id)["id"] == "ltx-2b":
+        return concat_drop_first(segments, dest, fps, cancel)
+    return xfade_segments(segments, dest, fps, XFADE_SECONDS, cancel)
+
+
+def generate_chained(prompt, dest, model_id, style, seconds, mode, image_path, strength, seed, base,
+                     on_progress, cancel):
+    """Generate a video longer than 5 s as 5 s segments and stitch them.
+
+    LTX-Video: every next segment is image-to-video from the previous segment's last frame.
+    Wan 2.1 (text-to-video only): independent segments joined with a 0.3 s crossfade.
+    On Stop after at least one finished segment, the finished part is stitched to <stem>.partial.mp4.
+    """
+    info = model_info(model_id)
+    dest = Path(dest)
+    parts = plan_segments(seconds)
+    n = len(parts)
+    work = dest.parent / f"{dest.stem}_segments_{uuid.uuid4().hex[:6]}"
+    work.mkdir(parents=True, exist_ok=True)
+    segments, frames = [], []
+    t0 = time.time()
+    stopped = False
+
+    def seg_progress(k):
+        def cb(frac, stage):
+            if on_progress:
+                pct = int(round(max(0.0, min(1.0, float(frac))) * 100))
+                on_progress(min(0.95, (k + max(0.0, min(1.0, float(frac)))) / n), f"Segment {k + 1}/{n} · {pct}%")
+        return cb
+
+    try:
+        for k, secs in enumerate(parts):
+            if cancel is not None and cancel.is_set():
+                stopped = True
+                break
+            seg = work / f"seg{k + 1}.mp4"
+            seg_mode, seg_image = mode, image_path
+            if k > 0 and info["id"] == "ltx-2b":
+                frame = work / f"last{k}.png"
+                extract_last_frame(segments[-1], frame, cancel)
+                frames.append(frame)
+                seg_mode, seg_image = "i2v", str(frame)
+            if on_progress:
+                on_progress(k / n, f"Segment {k + 1}/{n} · 0%")
+            try:
+                _generate_one(prompt, seg, model_id, style, secs, seg_mode, seg_image, "", strength,
+                              int(seed) + k, base, seg_progress(k), cancel)
+            except VideoCancelled:
+                stopped = True
+                break
+            except Exception:
+                if cancel is not None and cancel.is_set():
+                    stopped = True
+                    break
+                raise
+            segments.append(seg)
+        if stopped and not segments:
+            raise VideoCancelled("cancelled")
+        if on_progress:
+            on_progress(0.96, f"Stitching {len(segments)} segment{'s' if len(segments) != 1 else ''}…")
+        out = dest if not stopped else dest.with_name(dest.stem + ".partial.mp4")
+        try:
+            stitch_segments(model_id, segments, out, None if stopped else cancel)
+        except VideoCancelled:
+            stopped = True
+            out = dest.with_name(dest.stem + ".partial.mp4")
+            stitch_segments(model_id, segments, out, None)
+        if style == "pixel":
+            if on_progress:
+                on_progress(0.98, "Sharpening pixel art")
+            pixelate(out, out, None)
+        return {"path": str(out), "model": model_id, "label": info["label"], "seed": seed,
+                "elapsed_s": round(time.time() - t0, 1), "mode": mode, "segments": len(segments),
+                "planned_segments": n, "partial": stopped, "stopped": stopped, **probe(out)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ ffmpeg editing

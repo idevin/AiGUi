@@ -2564,9 +2564,9 @@ class Backend(QObject):
         model = self._video_model()
         style = plug_video.detect_style(text) or p.get("style") or "default"
         seconds = float(p.get("duration") or 3)
-        m = re.search(r"(\d+)\s*(?:s\b|sec|seconds?\b|сек\w*|с\b)", text.lower())
-        if m and 1 <= int(m.group(1)) <= 10 and not plug_video.is_edit_request(text, bool(videos)):
-            seconds = float(m.group(1))
+        asked = plug_video.parse_duration(text)
+        if asked and not plug_video.is_edit_request(text, bool(videos)):
+            seconds = asked
         try:
             strength = float(p.get("strength") or 0.6)
         except (TypeError, ValueError):
@@ -2654,6 +2654,8 @@ class Backend(QObject):
                                       seconds=job["seconds"], mode=job["kind"], image_path=job["image"],
                                       video_path=job["video"], strength=job["strength"],
                                       on_progress=prog, cancel=cancel)
+                if res.get("path"):
+                    dest = Path(res["path"])
                 poster = vg.poster(dest, dest.with_suffix(".jpg"))
                 res["poster"] = str(poster) if poster else ""
                 if job["kind"] != "edit":
@@ -2697,6 +2699,8 @@ class Backend(QObject):
                 c.update(state="stopped", stage="Stopped", error="")
             else:
                 c.update(state="error", stage="Failed", error=err or "video generation failed")
+            if res is not None and res.get("partial"):
+                c.update(modeLabel="Stopped · partial clip")
             self.msgs.update_uid(uid, card=c)
             self._persist()
 
