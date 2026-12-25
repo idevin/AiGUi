@@ -25,7 +25,11 @@ QQC2.Menu {
     }
 
     background: Panel { kind: "menu"; implicitWidth: 270 }
-    padding: 6
+    // The desktop style sets the side paddings to 4, so set each side explicitly.
+    leftPadding: 6
+    rightPadding: 6
+    topPadding: 6
+    bottomPadding: 6
 
     onAboutToShow: backend.refreshModelMenu()
     onOpened: if (previewOpen) { /* kept open for screenshots */ }

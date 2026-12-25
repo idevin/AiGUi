@@ -344,6 +344,11 @@ Item {
             QQC2.Menu {
                 id: userMsgMenu
                 objectName: "userMessageMenu"
+                // Inset the items so the hover highlight stays inside the rounded menu border.
+                leftPadding: 6
+                rightPadding: 6
+                topPadding: 6
+                bottomPadding: 6
                 Timer {
                     interval: 250
                     running: backend.previewUserMenu && userBubble.visible
@@ -353,6 +358,8 @@ Item {
                 background: Panel { kind: "menu"; implicitWidth: 180 }
                 QQC2.MenuItem {
                     id: retryItem
+                    leftPadding: 10
+                    rightPadding: 12
                     objectName: "userRetryItem"
                     hoverEnabled: true
                     background: Rectangle {
@@ -385,6 +392,8 @@ Item {
                 }
                 QQC2.MenuItem {
                     id: editItem
+                    leftPadding: 10
+                    rightPadding: 12
                     objectName: "userEditItem"
                     enabled: !backend.busy
                     hoverEnabled: true
@@ -418,6 +427,8 @@ Item {
                 }
                 QQC2.MenuItem {
                     id: translateItem
+                    leftPadding: 10
+                    rightPadding: 12
                     objectName: "userTranslateItem"
                     visible: backend.plugins.some(p => p.id === "translator" && p.enabled)
                     height: visible ? implicitHeight : 0
@@ -454,6 +465,8 @@ Item {
                 }
                 QQC2.MenuItem {
                     id: copyItem
+                    leftPadding: 10
+                    rightPadding: 12
                     objectName: "userCopyItem"
                     text: qsTr("Copy")
                     hoverEnabled: true

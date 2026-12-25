@@ -283,9 +283,16 @@ Rectangle {
                                 QQC2.Menu {
                                     id: rowMenu
                                     objectName: "chatActionsMenu"
+                                    // Inset the items so the hover highlight stays inside the rounded menu border.
+                                    leftPadding: 6
+                                    rightPadding: 6
+                                    topPadding: 6
+                                    bottomPadding: 6
                                     background: Panel { kind: "menu"; implicitWidth: 190 }
                                     QQC2.MenuItem {
                                         id: archiveItem
+                                        leftPadding: 10
+                                        rightPadding: 12
                                         objectName: "chatArchiveItem"
                                         text: del.isArchivedChat ? qsTr("Unarchive") : qsTr("Archive")
                                         hoverEnabled: true
@@ -323,6 +330,8 @@ Rectangle {
                                     }
                                     QQC2.MenuItem {
                                         id: deleteItem
+                                        leftPadding: 10
+                                        rightPadding: 12
                                         objectName: "chatDeleteItem"
                                         text: qsTr("Delete")
                                         hoverEnabled: true

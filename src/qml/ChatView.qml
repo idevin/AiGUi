@@ -374,7 +374,7 @@ Item {
                                     property url iconSource
                                     Layout.fillWidth: true
                                     implicitHeight: Theme.inputHeight
-                                    leftPadding: 12
+                                    leftPadding: 10
                                     rightPadding: 12
                                     hoverEnabled: true
                                     background: Rectangle {
