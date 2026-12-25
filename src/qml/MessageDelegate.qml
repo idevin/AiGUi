@@ -25,6 +25,7 @@ Item {
 
     property bool previewUserMenu: false
     readonly property bool isUser: msgRole === "user"
+    readonly property bool editing: msg.isUser && backend.editingMessageIndex === msg.index
     readonly property bool isAudio: kind === "audio"
     readonly property bool isImage: kind === "image"
     readonly property bool isFolder: kind === "folder"
@@ -71,7 +72,8 @@ Item {
              : msg.isFile ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 28)
              : msg.isVideo ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 40)
              : msg.isMusic ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
-             : msg.isUser ? Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8) : msg.maxW
+             : msg.isUser ? (msg.editing ? Math.min(msg.maxW * 0.8, Kirigami.Units.gridUnit * 36)
+                                         : Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8)) : msg.maxW
         implicitHeight: msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
                       : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
                       : msg.isFolder ? (folderCard.item ? folderCard.item.implicitHeight : 0)
@@ -134,12 +136,22 @@ Item {
             id: userBubble
             visible: msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile
             width: parent.width
-            height: userText.contentHeight + Kirigami.Units.largeSpacing * 2
+            height: msg.editing ? editCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+                                : userText.contentHeight + Kirigami.Units.largeSpacing * 2
             radius: Kirigami.Units.largeSpacing * 1.5
             color: "transparent"
             Panel { kind: "user"; anchors.fill: parent; z: -1 }
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: "transparent"
+                border.width: msg.editing ? 2 : 0
+                border.color: Theme.accent
+                visible: msg.editing
+            }
             TextEdit {
                 id: userText
+                visible: !msg.editing
                 anchors.fill: parent
                 anchors.margins: Kirigami.Units.largeSpacing
                 text: msg.isUser ? msg.msgText : ""
@@ -150,6 +162,95 @@ Item {
                 color: Kirigami.Theme.highlightedTextColor
                 selectionColor: Qt.darker(Theme.accent, 1.4)
                 font: Theme.defaultFont
+            }
+
+            // ----- inline edit mode (Edit in the context menu) -----
+            function startEdit() {
+                editArea.text = msg.msgText
+                editArea.cursorPosition = editArea.length
+                editArea.forceActiveFocus()
+            }
+            function submitEdit() {
+                if (!editSave.enabled)
+                    return
+                backend.editAndResendMessage(msg.index, editArea.text)
+            }
+            ColumnLayout {
+                id: editCol
+                objectName: "userEditColumn"
+                visible: msg.editing
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.ScrollView {
+                    id: editScroll
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(Math.max(editArea.contentHeight + editArea.topPadding + editArea.bottomPadding,
+                                                              Kirigami.Units.gridUnit * 2.2),
+                                                     Kirigami.Units.gridUnit * 12)
+                    contentWidth: availableWidth
+                    QQC2.TextArea {
+                        id: editArea
+                        objectName: "userEditArea"
+                        width: editScroll.availableWidth
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        color: Kirigami.Theme.highlightedTextColor
+                        selectionColor: Qt.darker(Theme.accent, 1.4)
+                        placeholderTextColor: Qt.rgba(1, 1, 1, 0.45)
+                        placeholderText: qsTr("Edit message…")
+                        font: Theme.defaultFont
+                        leftPadding: 10
+                        rightPadding: 10
+                        topPadding: 8
+                        bottomPadding: 8
+                        background: Rectangle {
+                            radius: 10
+                            color: Qt.rgba(0, 0, 0, 0.28)
+                            border.width: 1
+                            border.color: editArea.activeFocus ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
+                        }
+                        Keys.onPressed: (event) => {
+                            if (event.key === Qt.Key_Escape) {
+                                backend.cancelEditMessage()
+                                event.accepted = true
+                            } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                       && (!(event.modifiers & Qt.ShiftModifier) || (event.modifiers & Qt.ControlModifier))) {
+                                userBubble.submitEdit()
+                                event.accepted = true
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: qsTr("Enter to save and resend, Esc to cancel")
+                        font: Theme.smallFont
+                        color: Kirigami.Theme.highlightedTextColor
+                        opacity: 0.6
+                        elide: Text.ElideRight
+                    }
+                    AppButton {
+                        id: editCancel
+                        objectName: "userEditCancel"
+                        text: qsTr("Cancel")
+                        onClicked: backend.cancelEditMessage()
+                    }
+                    AppButton {
+                        id: editSave
+                        objectName: "userEditSave"
+                        primary: true
+                        text: qsTr("Save & Resend")
+                        enabled: editArea.text.trim().length > 0 || backend.messageHasAttachments(msg.index)
+                        onClicked: userBubble.submitEdit()
+                    }
+                }
             }
             TapHandler {
                 acceptedButtons: Qt.RightButton
@@ -199,6 +300,39 @@ Item {
                         }
                     }
                     onTriggered: backend.retryFromUser(msg.index)
+                }
+                QQC2.MenuItem {
+                    id: editItem
+                    objectName: "userEditItem"
+                    enabled: !backend.busy
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 8
+                        color: editItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                             : editItem.hovered ? Theme.popupHover : "transparent"
+                    }
+                    text: qsTr("Edit")
+                    contentItem: RowLayout {
+                        spacing: 12
+                        Image {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            source: (typeof editMenuIconPath !== "undefined") ? editMenuIconPath : ""
+                            sourceSize.width: 48
+                            sourceSize.height: 48
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            opacity: editItem.enabled ? 1 : 0.45
+                        }
+                        QQC2.Label {
+                            text: editItem.text
+                            color: Theme.popupText
+                            opacity: editItem.enabled ? 1 : 0.45
+                            Layout.fillWidth: true
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                    onTriggered: backend.beginEditMessage(msg.index)
                 }
                 QQC2.MenuItem {
                     id: translateItem
@@ -670,5 +804,19 @@ Item {
             }
             return top + (h - height) / 2
         }
+    }
+
+    Connections {
+        target: backend
+        function onEditingMessageIndexChanged() {
+            if (msg.editing)
+                Qt.callLater(userBubble.startEdit)
+        }
+    }
+    Timer {
+        interval: 300
+        running: backend.previewUserEdit && msg.isUser && userBubble.visible && !backend.busy
+        repeat: false
+        onTriggered: backend.beginEditMessage(msg.index)
     }
 }

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="w" x1="10" y1="8" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dcdce4"/>
+    </linearGradient>
+    <linearGradient id="r" x1="10" y1="8" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8a92"/><stop offset="1" stop-color="#ff5c68"/>
+    </linearGradient>
+  </defs>
+  <!-- Edit: pencil over a line. -->
+  <path d="M12 52l3.2-11.2L40.6 15.4a4.6 4.6 0 0 1 6.5 0l1.5 1.5a4.6 4.6 0 0 1 0 6.5L23.2 48.8 12 52z" fill="url(#w)"/>
+  <path d="M36.4 19.6l8 8" stroke="#4a4a54" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+  <path d="M15.2 40.8l8 8" stroke="#4a4a54" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+  <path d="M34 54h18" stroke="url(#r)" stroke-width="4" stroke-linecap="round"/>
+</svg>

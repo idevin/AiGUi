@@ -127,6 +127,10 @@ COPY_MENU_ICON = next((p for p in (
     HERE / "icons" / "menu-copy.svg",
     HERE.parent / "data" / "icons" / "menu-copy.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "menu-copy.svg")
+EDIT_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-edit.svg",
+    HERE.parent / "data" / "icons" / "menu-edit.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-edit.svg")
 def _icon(name):
     return next((p for p in (HERE / "icons" / name, HERE.parent / "data" / "icons" / name) if p.exists()),
                 HERE.parent / "data" / "icons" / name)
@@ -375,6 +379,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("unarchiveMenuIconPath", QUrl.fromLocalFile(str(UNARCHIVE_MENU_ICON)))
     ctx.setContextProperty("deleteMenuIconPath", QUrl.fromLocalFile(str(DELETE_MENU_ICON)))
     ctx.setContextProperty("copyMenuIconPath", QUrl.fromLocalFile(str(COPY_MENU_ICON)))
+    ctx.setContextProperty("editMenuIconPath", QUrl.fromLocalFile(str(EDIT_MENU_ICON)))
     ctx.setContextProperty("thinkIconPath", QUrl.fromLocalFile(str(THINK_ICON)))
     ctx.setContextProperty("toolIconPath", QUrl.fromLocalFile(str(TOOL_ICON)))
     for k, v in MODEL_ICONS.items():
@@ -803,6 +808,8 @@ class Backend(QObject):
         self._reply, self._aborted = None, False
         self._restart_silent = False
         self._preview_user_menu = False
+        self._editing_index = -1
+        self._preview_user_edit = False
         self._app_control = True
         self._app_tools_on = False
         self._thinking_prefix = ""
@@ -1292,6 +1299,91 @@ class Backend(QObject):
 
     previewUserMenu = Property(bool, _get_preview_user_menu, _set_preview_user_menu, notify=previewUserMenuChanged)
 
+    editingMessageIndexChanged = Signal()
+    previewUserEditChanged = Signal()
+
+    def _get_editing_index(self):
+        return self._editing_index
+
+    def _set_editing_index(self, i):
+        i = int(i)
+        if i != self._editing_index:
+            self._editing_index = i
+            self.editingMessageIndexChanged.emit()
+
+    editingMessageIndex = Property(int, _get_editing_index, notify=editingMessageIndexChanged)
+
+    def _get_preview_user_edit(self):
+        return self._preview_user_edit
+
+    previewUserEdit = Property(bool, _get_preview_user_edit, notify=previewUserEditChanged)
+
+    @staticmethod
+    def _is_editable_user_message(m):
+        return m.get("msgRole") == "user" and (m.get("kind") or "text") == "text"
+
+    def _has_following_attachments(self, row):
+        items = self.msgs.items
+        nxt = row + 1
+        if nxt >= len(items):
+            return False
+        return (items[nxt].get("kind") or "text") in ("file", "audio", "folder", "image")
+
+    @Slot(int, result=bool)
+    def messageHasAttachments(self, row):
+        items = self.msgs.items
+        if row < 0 or row >= len(items):
+            return False
+        return self._has_following_attachments(row)
+
+    @Slot(int, result=bool)
+    def beginEditMessage(self, row):
+        """Put the user message at row into inline edit mode (only one at a time)."""
+        items = self.msgs.items
+        if self._busy or row < 0 or row >= len(items) or not self._is_editable_user_message(items[row]):
+            return False
+        self._set_editing_index(row)
+        return True
+
+    @Slot()
+    def cancelEditMessage(self):
+        self._set_editing_index(-1)
+
+    @Slot(int, str, result=bool)
+    def editAndResendMessage(self, row, new_text):
+        """Replace a user message's text, drop everything after it (keeping its attachments) and resend."""
+        items = list(self.msgs.items)
+        text = (new_text or "").strip()
+        if self._busy or row < 0 or row >= len(items) or not self._is_editable_user_message(items[row]):
+            return False
+        if not text and not self._has_following_attachments(row):
+            return False
+        self._set_editing_index(-1)
+        edited = dict(items[row])
+        edited["msgText"] = text
+        items[row] = edited
+        # keep through this user message and attachment cards immediately after it (same as retryFromUser)
+        end = row + 1
+        while end < len(items):
+            kind = items[end].get("kind") or "text"
+            if kind in ("file", "audio", "folder", "image"):
+                end += 1
+                continue
+            break
+        self.msgs.reset(items[:end])
+        if text and self._maybe_translate_turn(text):
+            self._persist()
+            return True
+        if text and self._maybe_video_turn(text):
+            self._persist()
+            return True
+        if text and self._maybe_music_turn(text):
+            self._persist()
+            return True
+        self._launch_from_history()
+        self._persist()
+        return True
+
     # ---------- info column ----------
     def _get_info_open(self): return self._info_panel_open
     def _set_info_open(self, v):
@@ -1449,6 +1541,8 @@ class Backend(QObject):
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
+            if b and getattr(self, "_editing_index", -1) != -1:
+                self._set_editing_index(-1)
             self.busyChanged.emit()
 
     def _set_waiting(self, b):
@@ -2399,6 +2493,7 @@ class Backend(QObject):
     # ---------- chats ----------
     @Slot()
     def newChat(self):
+        self._set_editing_index(-1)
         self.stop()
         self._chat = None
         self.msgs.reset([])
@@ -2411,6 +2506,7 @@ class Backend(QObject):
     def openChat(self, cid):
         if self._chat and self._chat["id"] == cid:
             return
+        self._set_editing_index(-1)
         self.stop()
         try:
             c = json.loads((CHATS / f"{cid}.json").read_text())
