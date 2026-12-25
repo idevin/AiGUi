@@ -57,7 +57,7 @@ Rectangle {
             ListView {
                 id: chatList
                 model: backend.sidebarRows
-                spacing: 4
+                spacing: 7
                 clip: true
                 leftMargin: 6
                 rightMargin: 10
@@ -77,7 +77,26 @@ Rectangle {
                     highlighted: rowType === "chat" && modelData.id === backend.currentChatId
                     hoverEnabled: rowType !== "section"
                     leftPadding: 24
+                    readonly property bool isBusy: del.rowType === "chat" && !!del.modelData.id
+                                                   && backend.busyChatIds.indexOf(del.modelData.id) >= 0
                     background: Item {
+                        // Active process: breathing crimson tint + pulsing crimson border.
+                        Rectangle {
+                            id: busyGlow
+                            anchors.fill: parent
+                            visible: del.isBusy
+                            radius: Theme.surface("row").radius
+                            color: Qt.rgba(0.776, 0.180, 0.227, 0.16)
+                            border.width: 1
+                            border.color: Theme.accent
+                            opacity: 0.55
+                            SequentialAnimation on opacity {
+                                running: del.isBusy && del.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 0.45; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 1.0; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
+                            }
+                        }
                         Rectangle {
                             anchors.fill: parent
                             visible: del.hovered && !del.highlighted && !del.isSection
@@ -87,8 +106,8 @@ Rectangle {
                         Panel { kind: "row"; anchors.fill: parent; visible: del.highlighted }
                         Rectangle {
                             visible: del.highlighted
-                            width: 3; height: 18; radius: 2
-                            x: -4; anchors.verticalCenter: parent.verticalCenter
+                            width: 3; height: 22; radius: 2
+                            x: 7; anchors.verticalCenter: parent.verticalCenter
                             color: Theme.accent
                         }
                     }
@@ -100,7 +119,7 @@ Rectangle {
                         implicitHeight: del.isSection ? sectionLabel.implicitHeight + 6
                                       : del.isArchivedSection ? archivedHeader.implicitHeight + 8
                                       : del.isProject ? projectRow.implicitHeight
-                                      : chatRow.implicitHeight
+                                      : Math.max(chatRow.implicitHeight, 54)
 
                         QQC2.Label {
                             id: sectionLabel
@@ -180,11 +199,12 @@ Rectangle {
                             visible: del.rowType === "chat"
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.leftMargin: del.modelData.nested ? 28 : 0
+                            anchors.leftMargin: 16 + (del.modelData.nested ? 28 : 0)
+                            anchors.verticalCenter: parent.verticalCenter
                             spacing: Kirigami.Units.smallSpacing
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 0
+                                spacing: 6
                                 QQC2.Label {
                                     text: del.modelData.title || ""
                                     elide: Text.ElideRight
@@ -195,6 +215,42 @@ Rectangle {
                                     text: del.modelData.when || ""
                                     opacity: 0.6
                                     font: Theme.smallFont
+                                }
+                            }
+                            // Mini equalizer shown while this chat has a process running.
+                            Item {
+                                id: busyEq
+                                objectName: "chatBusyIndicator"
+                                visible: del.isBusy
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 16
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.rightMargin: 2
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    Repeater {
+                                        model: 3
+                                        Rectangle {
+                                            id: bar
+                                            required property int index
+                                            width: 3
+                                            height: 14
+                                            radius: 1.5
+                                            color: Theme.accent
+                                            anchors.bottom: parent.bottom
+                                            transformOrigin: Item.Bottom
+                                            scale: 0.35
+                                            SequentialAnimation on scale {
+                                                running: del.isBusy && del.visible
+                                                loops: Animation.Infinite
+                                                PauseAnimation { duration: bar.index * 140 }
+                                                NumberAnimation { from: 0.35; to: 1.0; duration: 380; easing.type: Easing.InOutSine }
+                                                NumberAnimation { from: 1.0; to: 0.35; duration: 380; easing.type: Easing.InOutSine }
+                                                PauseAnimation { duration: (2 - bar.index) * 140 }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             QQC2.ToolButton {

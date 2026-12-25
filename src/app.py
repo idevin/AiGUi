@@ -773,6 +773,7 @@ class Backend(QObject):
     currentModelChanged = Signal()
     statusChanged = Signal()
     busyChanged = Signal()
+    busyChatIdsChanged = Signal()
     appControlChanged = Signal()
     _appToolDone = Signal(int, bool, str)
     previewUserMenuChanged = Signal()
@@ -826,6 +827,8 @@ class Backend(QObject):
         self._plugins = plug.PluginManager(self, {})
         self._deferred_image = ""
         self._plan_running = False
+        self._plan_chat_id = ""
+        self._analysis_chats = {}   # uid -> chat id of audio analyses still running
         self.imageGenChanged.connect(self.pluginsChanged)
         self.currentModelChanged.connect(self.pluginsChanged)
         self.statusChanged.connect(self.pluginsChanged)
@@ -943,6 +946,27 @@ class Backend(QObject):
 
     def _get_busy(self): return self._busy
     busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_busy_chat_ids(self):
+        """Chat ids with a process running: generation in the open chat, a running audio plan, audio analysis."""
+        ids = []
+        cur = self._chat["id"] if self._chat else ""
+        if self._busy and cur:
+            ids.append(cur)
+        if self._plan_running and self._plan_chat_id and self._plan_chat_id not in ids:
+            ids.append(self._plan_chat_id)
+        for cid in self._analysis_chats.values():
+            if cid and cid not in ids:
+                ids.append(cid)
+        return ids
+
+    busyChatIds = Property("QVariantList", _get_busy_chat_ids, notify=busyChatIdsChanged)
+
+    def _emit_busy_chats(self):
+        ids = self._get_busy_chat_ids()
+        if ids != getattr(self, "_last_busy_chat_ids", None):
+            self._last_busy_chat_ids = ids
+            self.busyChatIdsChanged.emit()
 
     def _get_stop_anchor(self):
         """Row of the latest user message (text or attachment): the small Stop button sits under it while busy."""
@@ -1549,6 +1573,7 @@ class Backend(QObject):
             if b and getattr(self, "_editing_index", -1) != -1:
                 self._set_editing_index(-1)
             self.busyChanged.emit()
+        self._emit_busy_chats()
 
     def _set_waiting(self, b):
         if b != self._waiting:
@@ -4023,6 +4048,8 @@ class Backend(QObject):
 
     def _run_analysis(self, uid, path, asr):
         chat_id = self._chat["id"] if self._chat else ""
+        self._analysis_chats[uid] = chat_id
+        self._emit_busy_chats()
         try:
             aa.TRANSCRIBE_MAX_SECONDS = int(self._plugins.get("voice").get("max_seconds"))
         except Exception:
@@ -4058,6 +4085,8 @@ class Backend(QObject):
             self._persist()
         else:
             self._patch_saved(res.get("chat_id"), uid, fields)
+        self._analysis_chats.pop(uid, None)
+        self._emit_busy_chats()
         self.analysisFinished.emit(uid, "")
 
     def _on_analysis_failed(self, uid, err):
@@ -4066,6 +4095,8 @@ class Backend(QObject):
             c.update(state="error", error=err, stage="Error")
             self.msgs.update_uid(uid, card=c)
             self._persist()
+        self._analysis_chats.pop(uid, None)
+        self._emit_busy_chats()
         self.analysisFinished.emit(uid, err)
 
     def _patch_saved(self, chat_id, uid, fields):
@@ -4112,6 +4143,7 @@ class Backend(QObject):
         if v != self._plan_running:
             self._plan_running = v
             self.planRunningChanged.emit()
+        self._emit_busy_chats()
 
     @Slot(str)
     def executePlan(self, uid):
@@ -4129,6 +4161,7 @@ class Backend(QObject):
         plan.pop("output", None)
         plan.pop("backend", None)
         self.msgs.update_uid(uid, plan=plan)
+        self._plan_chat_id = self._chat["id"] if self._chat else ""
         self._set_plan_running(True)
         w = self.worker
         steps = plan["steps"]
