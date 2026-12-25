@@ -874,6 +874,8 @@ class Backend(QObject):
         self._bg = {}
         self._route_cid = ""        # chat id whose parked session is currently routed, "" = visible chat
         self._deleted_ids = set()
+        # Chat staged for deletion while its Undo toast is shown (file stays on disk until committed).
+        self._pending_delete = None  # {"id", "title", "composer": {...}}
         self._uid_chat = {}         # media/translation/analysis uid -> originating chat id
         self._token_chat = {}       # agent tool token -> originating chat id
         self._wait_chat = {}        # chat-wait token -> originating chat id
@@ -1059,6 +1061,7 @@ class Backend(QObject):
         self.save_pending_tasks()
         self._tasks_closing = True
         self._stop_all_chats()
+        self.commitPendingDelete()
 
     def _chat_file_exists(self, cid):
         return bool(cid) and cid not in self._deleted_ids and (CHATS / f"{cid}.json").exists()
@@ -2103,6 +2106,8 @@ class Backend(QObject):
         for f in CHATS.glob("*.json"):
             try:
                 c = json.loads(f.read_text())
+                if c.get("id") in self._deleted_ids:
+                    continue  # deleted, or staged for deletion (Undo pending)
                 proj = _chat_project(c)
                 chats.append({"id": c["id"], "title": c.get("title") or "Untitled",
                               "updated": c.get("updated", 0),
@@ -3349,9 +3354,124 @@ class Backend(QObject):
     def unarchiveChat(self, cid):
         self._write_chat_flag(cid, "archived", False)
 
+    # ---------- staged chat deletion with temporary Undo ----------
+    DELETE_UNDO_MS = 10000
+    pendingDeleteChanged = Signal()
+
+    def _get_pending_delete_id(self):
+        return (self._pending_delete or {}).get("id", "")
+    pendingDeleteId = Property(str, _get_pending_delete_id, notify=pendingDeleteChanged)
+
+    def _get_pending_delete_title(self):
+        return (self._pending_delete or {}).get("title", "")
+    pendingDeleteTitle = Property(str, _get_pending_delete_title, notify=pendingDeleteChanged)
+
+    def _get_delete_undo_ms(self):
+        return self.DELETE_UNDO_MS
+    deleteUndoMs = Property(int, _get_delete_undo_ms, constant=True)
+
+    def _ensure_pending_timer(self):
+        t = getattr(self, "_pending_delete_timer", None)
+        if t is None:
+            t = self._pending_delete_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self.commitPendingDelete)
+        return t
+
+    def _snapshot_composer_state(self, cid):
+        job = self._enhance_jobs.pop(cid, None)
+        if job is not None:
+            # A running enhancement of a staged chat is cancelled; its draft text is kept.
+            job["cancel"].set()
+            pe.abort_active(job["cancel"])
+        snap = {}
+        for name in ("_composer_drafts", "_enhance_notes", "_reverts"):
+            d = getattr(self, name)
+            if cid in d:
+                snap[name] = d.pop(cid)
+        return snap
+
+    def _restore_composer_state(self, cid, snap):
+        for name, value in (snap or {}).items():
+            getattr(self, name)[cid] = value
+
+    @Slot(str)
+    def stageDeleteChat(self, cid):
+        """Hide a chat and offer Undo for a few seconds; the file is removed only on commit."""
+        cid = str(cid or "")
+        if not cid or cid in self._deleted_ids or not (CHATS / f"{cid}.json").exists():
+            return
+        # Only the latest deleted chat can be undone: finalize the previous one first.
+        self.commitPendingDelete()
+        title = ""
+        try:
+            title = json.loads((CHATS / f"{cid}.json").read_text()).get("title") or ""
+        except Exception:
+            pass
+        if self._chat and self._chat.get("id") == cid and self._chat.get("title"):
+            title = self._chat["title"]
+        composer = self._snapshot_composer_state(cid)
+        # Stop only this chat's task, and never let a late result write the file back.
+        self._deleted_ids.add(cid)
+        self._task_drop_chat(cid)
+        if self._chat and self._chat["id"] == cid:
+            self._stop_current()
+            self._bg.pop(cid, None)
+            self.newChat()
+        elif cid in self._bg:
+            with self._route_to(cid):
+                self._stop_current()
+            self._bg.pop(cid, None)
+        self._pending_delete = {"id": cid, "title": title or "Untitled", "composer": composer}
+        self._ensure_pending_timer().start(self.DELETE_UNDO_MS)
+        self._emit_busy_chats()
+        self._load_index()
+        self.pendingDeleteChanged.emit()
+
+    @Slot(result=bool)
+    def undoDeleteChat(self):
+        """Cancel the pending permanent deletion and bring the staged chat back, opened."""
+        p = self._pending_delete
+        if not p:
+            return False
+        self._ensure_pending_timer().stop()
+        self._pending_delete = None
+        cid = p["id"]
+        self._deleted_ids.discard(cid)
+        self._restore_composer_state(cid, p.get("composer"))
+        self._load_index()
+        self.pendingDeleteChanged.emit()
+        if (CHATS / f"{cid}.json").exists():
+            self.openChat(cid)
+            return True
+        return False
+
+    @Slot()
+    def commitPendingDelete(self):
+        """Permanently delete the staged chat (timer expired, dismissed, another delete, or quit)."""
+        p = self._pending_delete
+        if not p:
+            return
+        self._ensure_pending_timer().stop()
+        self._pending_delete = None
+        cid = p["id"]
+        self._deleted_ids.add(cid)
+        self._drop_composer_state(cid)
+        self._task_drop_chat(cid)
+        self._bg.pop(cid, None)
+        try:
+            (CHATS / f"{cid}.json").unlink()
+        except Exception:
+            pass
+        self._load_index()
+        self.pendingDeleteChanged.emit()
+
     @Slot(str)
     def deleteChat(self, cid):
         # Stop only this chat's task, and never let a late result write the file back.
+        if self._pending_delete and self._pending_delete["id"] == cid:
+            self.commitPendingDelete()
+            return
         self._deleted_ids.add(cid)
         self._drop_composer_state(cid)
         self._task_drop_chat(cid)

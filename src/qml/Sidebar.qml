@@ -10,6 +10,7 @@ Rectangle {
     objectName: "sidebar"
     signal chatRequested(string cid)
     signal newChatRequested()
+    signal deleteRequested(string cid, string title)
     property string previewMenuChatId: ""
     function openSettings() { settingsPopup.open() }
 
@@ -357,7 +358,7 @@ Rectangle {
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                         }
-                                        onTriggered: backend.deleteChat(del.modelData.id)
+                                        onTriggered: sidebar.deleteRequested(del.modelData.id, del.modelData.title || "")
                                     }
                                 }
                             }

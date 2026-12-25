@@ -69,6 +69,7 @@ Kirigami.ApplicationWindow {
                 }
                 onChatRequested: (cid) => chat.switchTo(cid)
                 onNewChatRequested: chat.switchTo("")
+                onDeleteRequested: (cid, title) => deleteChatDialog.ask(cid, title)
             }
             ChatView {
                 id: chat
@@ -91,6 +92,21 @@ Kirigami.ApplicationWindow {
                 Layout.maximumWidth: visible ? Theme.infoColumnWidth : 0
             }
         }
+    }
+
+    DeleteChatDialog {
+        id: deleteChatDialog
+        onConfirmed: (cid) => backend.stageDeleteChat(cid)
+    }
+
+    DeleteUndoToast {
+        id: deleteUndoToast
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.outerMargin + 118
+        width: implicitWidth
+        height: implicitHeight
+        z: 100
     }
 
     Connections {
