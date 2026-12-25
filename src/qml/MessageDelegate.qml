@@ -74,13 +74,16 @@ Item {
              : msg.isMusic ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
              : msg.isUser ? (msg.editing ? Math.min(msg.maxW * 0.8, Kirigami.Units.gridUnit * 36)
                                          : Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8)) : msg.maxW
-        implicitHeight: msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
+        // Extra breathing room above and below the user text bubble.
+        readonly property real userOuterGap: msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile ? 8 : 0
+        y: userOuterGap
+        implicitHeight: (msg.isImage ? (imageCard.item ? imageCard.item.implicitHeight : 0)
                       : msg.isAudio ? (audioCard.item ? audioCard.item.implicitHeight : 0)
                       : msg.isFolder ? (folderCard.item ? folderCard.item.implicitHeight : 0)
                       : msg.isFile ? (fileCard.item ? fileCard.item.implicitHeight : 0)
                       : msg.isVideo ? (videoCard.item ? videoCard.item.implicitHeight : 0)
                       : msg.isMusic ? (musicCard.item ? musicCard.item.implicitHeight : 0)
-                      : msg.isUser ? userBubble.height : assistantCol.implicitHeight + assistantCol.y
+                      : msg.isUser ? userBubble.height : assistantCol.implicitHeight + assistantCol.y) + userOuterGap * 2
 
         // ----- attached audio file -----
         Loader {
@@ -136,8 +139,9 @@ Item {
             id: userBubble
             visible: msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile
             width: parent.width
-            height: msg.editing ? editCol.implicitHeight + Kirigami.Units.largeSpacing * 2
-                                : userText.contentHeight + Kirigami.Units.largeSpacing * 2
+            readonly property real padV: Kirigami.Units.largeSpacing + 6
+            height: msg.editing ? editCol.implicitHeight + padV * 2
+                                : userText.contentHeight + padV * 2
             // Same corner radius as the Panel fill underneath, so the edit outline follows the bubble exactly.
             radius: Theme.surface("user").radius
             color: "transparent"
@@ -154,7 +158,10 @@ Item {
                 id: userText
                 visible: !msg.editing
                 anchors.fill: parent
-                anchors.margins: Kirigami.Units.largeSpacing
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.rightMargin: Kirigami.Units.largeSpacing
+                anchors.topMargin: userBubble.padV
+                anchors.bottomMargin: userBubble.padV
                 text: msg.isUser ? msg.msgText : ""
                 readOnly: true
                 selectByMouse: true
@@ -186,7 +193,9 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: Kirigami.Units.largeSpacing
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.rightMargin: Kirigami.Units.largeSpacing
+                anchors.topMargin: userBubble.padV
                 spacing: Kirigami.Units.smallSpacing
                 QQC2.ScrollView {
                     id: editScroll

@@ -56,7 +56,7 @@ QtObject {
         case "chat": return Object.assign(o, { fill: cardAlt, border: hairline, bw: 1, radius: 28, shadow: 0.9, shadowColor: shadowSoft, shadowY: 14 })
         case "tile": return Object.assign(o, { fill: "#1d1d21", border: hairline, bw: 1, radius: 24, shadow: 0.8, shadowColor: shadowSoft, shadowY: 12 })
         case "input": return Object.assign(o, { fill: cardRaised, border: Qt.rgba(1, 1, 1, 0.07), bw: 1, radius: 24, shadow: 0.8, shadowColor: shadowSoft, shadowY: 10 })
-        case "user": return Object.assign(o, { fill: accent, radius: 22, shadow: 0.7, shadowColor: Qt.rgba(0.78, 0.18, 0.23, 0.18), shadowY: 8 })
+        case "user": return Object.assign(o, { fill: accent, radius: 22, shadow: 0.7, shadowColor: Qt.rgba(0.78, 0.18, 0.23, 0.08), shadowY: 8 })
         case "code": return Object.assign(o, { fill: cardInset, border: hairline, bw: 1, radius: 18 })
         case "row": return Object.assign(o, { fill: hover, radius: 16 })
         case "chip": return Object.assign(o, { fill: chip, border: hairline, bw: 1, radius: 14 })
