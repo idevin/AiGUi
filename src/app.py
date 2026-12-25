@@ -694,6 +694,51 @@ class MessagesModel(QAbstractListModel):
             self.items[row]["isNew"] = False
 
 
+def should_minimize_to_tray(close_to_tray, tray_available, quitting):
+    """Closing the window hides it to the tray only when the setting is on, a tray exists and we are not quitting."""
+    return bool(close_to_tray) and bool(tray_available) and not bool(quitting)
+
+
+def setup_tray(app, backend, window):
+    """Create the AiGUi tray icon (Show AiGUi / Quit). Safe when no tray is available or offscreen."""
+    backend._window = window
+    try:
+        from PySide6.QtWidgets import QSystemTrayIcon, QMenu
+        from PySide6.QtGui import QAction
+    except Exception:
+        return None
+    if type(app).__name__ != "QApplication":
+        return None  # QGuiApplication: QSystemTrayIcon needs QtWidgets' QApplication
+    try:
+        if os.environ.get("QT_QPA_PLATFORM", "") == "offscreen" or not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        tray = QSystemTrayIcon(QIcon.fromTheme(APP_ID, QIcon(str(ICON))), app)
+        tray.setToolTip("AiGUi")
+        menu = QMenu()
+        show_action = QAction("Show AiGUi", menu)
+        show_action.triggered.connect(backend.showWindow)
+        quit_action = QAction("Quit", menu)
+        quit_action.triggered.connect(backend.quitApp)
+        menu.addAction(show_action)
+        menu.addSeparator()
+        menu.addAction(quit_action)
+        tray.setContextMenu(menu)
+        tray._menu = menu
+
+        def activated(reason):
+            if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+                backend.toggleWindowFromTray()
+        tray.activated.connect(activated)
+        backend._tray = tray
+        backend._tray_available = True
+        backend.trayAvailableChanged.emit()
+        tray.setVisible(bool(backend._close_to_tray))
+        app.setQuitOnLastWindowClosed(True)
+        return tray
+    except Exception:
+        return None
+
+
 class Backend(QObject):
     modelsChanged = Signal()
     currentModelChanged = Signal()
@@ -802,6 +847,11 @@ class Backend(QObject):
         self._index_status = ""
         # Info column (model, context, GPU memory, speed); polled only while it is visible.
         self._info_panel_open = True
+        self._close_to_tray = True
+        self._tray_available = False
+        self._quitting = False
+        self._window = None
+        self._tray = None
         self._info_active = False
         self._usage = {}
         self._speed_hist = []
@@ -886,6 +936,79 @@ class Backend(QObject):
     def _set_tr(self, v):
         self.setPluginEnabled("voice", bool(v))
     transcribeEnabled = Property(bool, _get_tr, _set_tr, notify=transcribeChanged)
+
+    # ---------- close to system tray ----------
+    closeToTrayChanged = Signal()
+    trayAvailableChanged = Signal()
+    showWindowRequested = Signal()
+
+    def _get_ctt(self): return bool(self._close_to_tray)
+    def _set_ctt(self, v):
+        v = bool(v)
+        if v != self._close_to_tray:
+            self._close_to_tray = v
+            self.closeToTrayChanged.emit()
+            self._save_settings()
+            self._sync_tray()
+            if not v and self._window is not None and not self._window.isVisible():
+                self.showWindow()
+    closeToTray = Property(bool, _get_ctt, _set_ctt, notify=closeToTrayChanged)
+
+    def _get_tray_avail(self): return bool(self._tray_available)
+    trayAvailable = Property(bool, _get_tray_avail, notify=trayAvailableChanged)
+
+    def _get_quitting(self): return bool(self._quitting)
+    quitting = Property(bool, _get_quitting)
+
+    def should_minimize_to_tray(self):
+        return should_minimize_to_tray(self._close_to_tray, self._tray_available, self._quitting)
+
+    @Slot(result=bool)
+    def minimizeToTrayOnClose(self):
+        return self.should_minimize_to_tray()
+
+    def _sync_tray(self):
+        if self._tray is not None:
+            try:
+                self._tray.setVisible(bool(self._close_to_tray))
+            except RuntimeError:
+                pass
+
+    @Slot()
+    def showWindow(self):
+        w = self._window
+        if w is None:
+            return
+        if w.visibility() == w.Visibility.Minimized or not w.isVisible():
+            w.showNormal()
+        else:
+            w.show()
+        w.raise_()
+        w.requestActivate()
+
+    @Slot()
+    def toggleWindowFromTray(self):
+        w = self._window
+        if w is None:
+            return
+        if not w.isVisible() or w.visibility() == w.Visibility.Minimized:
+            self.showWindow()
+        elif w.isActive():
+            w.hide()
+        else:
+            self.showWindow()
+
+    @Slot()
+    def quitApp(self):
+        self._quitting = True
+        if self._tray is not None:
+            try:
+                self._tray.hide()
+            except RuntimeError:
+                pass
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _get_ac(self): return self._app_control
     def _set_ac(self, v):
@@ -1333,6 +1456,7 @@ class Backend(QObject):
             self._image_refine = bool(s.get("image_refine", False))
             self._embed_pref = str(s.get("embed_model") or "")
             self._info_panel_open = bool(s.get("info_panel", True))
+            self._close_to_tray = bool(s.get("close_to_tray", True))
             saved = s.get("plugins")
             if not isinstance(saved, dict):
                 saved = {"voice": {"enabled": bool(s.get("transcribe", False))}}  # migrate the old Speech switch
@@ -1359,6 +1483,7 @@ class Backend(QObject):
                         "image_refine": self._image_refine,
                         "embed_model": self._embed_pref,
                         "info_panel": self._info_panel_open,
+                        "close_to_tray": self._close_to_tray,
                         "plugins": self._plugins.to_state()})
             tmp = SETTINGS.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(cur, indent=2))
@@ -4959,7 +5084,11 @@ def main():
 
     apply_ui_scale_env()
     apply_dark_theme()
-    app = QGuiApplication(sys.argv)
+    try:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication(sys.argv)  # QSystemTrayIcon needs QtWidgets' QApplication
+    except Exception:
+        app = QGuiApplication(sys.argv)
     apply_dark_theme(app)
     app.setApplicationName(APP_ID)
     app.setOrganizationName("local")
@@ -4983,6 +5112,7 @@ def main():
     engine.load(QUrl.fromLocalFile(str(HERE / "qml" / "Main.qml")))
     if not engine.rootObjects():
         sys.exit(1)
+    setup_tray(app, backend, engine.rootObjects()[0])
     attach = _arg("--attach")
     if attach:
         QTimer.singleShot(300, lambda: backend.attachAudio(attach))

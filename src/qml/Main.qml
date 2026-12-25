@@ -31,6 +31,14 @@ Kirigami.ApplicationWindow {
     onInfoLiveChanged: backend.setInfoActive(infoLive)
     Component.onCompleted: backend.setInfoActive(infoLive)
 
+    // Close to system tray: hide the window instead of quitting while the setting is on and a tray exists.
+    onClosing: function(close) {
+        if (backend.minimizeToTrayOnClose()) {
+            close.accepted = false
+            root.hide()
+        }
+    }
+
     PluginPopup { id: pluginPopup }
     Connections {
         target: backend

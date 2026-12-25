@@ -104,6 +104,56 @@ QQC2.Popup {
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.text: qsTr("Let the model control desktop apps. Every change asks you to Allow or Deny first.")
         }
+        RowLayout {
+            objectName: "closeToTrayRow"
+            Layout.fillWidth: true
+            spacing: 8
+            AppSwitch {
+                id: closeToTraySwitch
+                objectName: "closeToTraySwitch"
+                text: qsTr("Close to system tray")
+                Layout.fillWidth: false
+                checked: backend.closeToTray
+                enabled: backend.trayAvailable
+                onToggled: backend.closeToTray = checked
+                Connections {
+                    target: backend
+                    function onCloseToTrayChanged() { closeToTraySwitch.checked = backend.closeToTray }
+                }
+            }
+            Rectangle {
+                id: trayHelpIcon
+                objectName: "closeToTrayHelpIcon"
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                Layout.alignment: Qt.AlignVCenter
+                radius: 9
+                color: trayHelpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                border.width: 1
+                border.color: trayHelpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(1, 1, 1, 0.16)
+                Behavior on color { ColorAnimation { duration: 140 } }
+                QQC2.Label {
+                    anchors.centerIn: parent
+                    text: "?"
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    opacity: trayHelpMouse.containsMouse ? 0.95 : 0.6
+                }
+                MouseArea {
+                    id: trayHelpMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.WhatsThisCursor
+                }
+                QQC2.ToolTip.visible: trayHelpMouse.containsMouse
+                QQC2.ToolTip.delay: 300
+                QQC2.ToolTip.text: backend.trayAvailable
+                    ? qsTr("Keep AiGUi running in the system tray when the window is closed")
+                    : qsTr("No system tray is available on this desktop")
+            }
+            Item { Layout.fillWidth: true }
+        }
+
         ColumnLayout {
             objectName: "appControlTools"
             visible: backend.appControlEnabled
