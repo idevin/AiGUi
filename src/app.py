@@ -3728,9 +3728,10 @@ class Backend(QObject):
                                       seconds=job["seconds"], mode=job["kind"], image_path=job["image"],
                                       video_path=job["video"], strength=job["strength"],
                                       on_progress=prog, cancel=cancel)
-                if res.get("path"):
-                    dest = Path(res["path"])
-                poster = vg.poster(dest, dest.with_suffix(".jpg"))
+                # Use a separate name: assigning to `dest` here would make it local to job_fn,
+                # so the earlier uses of the captured `dest` raised UnboundLocalError.
+                out = Path(res["path"]) if res.get("path") else dest
+                poster = vg.poster(out, out.with_suffix(".jpg"))
                 res["poster"] = str(poster) if poster else ""
                 if job["kind"] != "edit":
                     res["enhancedPrompt"] = used if enhanced else ""
