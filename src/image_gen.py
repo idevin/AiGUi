@@ -153,7 +153,19 @@ def unload_ollama(base=OLLAMA_URL, timeout=8):
     return released
 
 
+# Optional predicate set by the app: return False to skip a global ComfyUI interrupt,
+# e.g. when another chat's image/video/music job is running on the same ComfyUI.
+interrupt_guard = None
+
+
 def interrupt(base=DEFAULT_URL):
+    guard = interrupt_guard
+    if guard is not None:
+        try:
+            if not guard():
+                return
+        except Exception:
+            pass
     try:
         _http_json("POST", _url(base, "/interrupt"), {}, timeout=5)
     except Exception:

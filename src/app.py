@@ -2,6 +2,7 @@
 """Ollama Chat: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
 import hashlib
 import json
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -646,22 +647,40 @@ class MessagesModel(QAbstractListModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.items = []
+        self._view_items = []
+        # When set, mutations go to a background chat's message list instead of the visible one.
+        self._route = None          # list of the background chat
+        self._route_owner = None    # parked-session dict that owns the routed list
+
+    @property
+    def items(self):
+        return self._route if self._route is not None else self._view_items
+
+    @items.setter
+    def items(self, value):
+        if self._route is not None:
+            self._route = value
+            if self._route_owner is not None:
+                self._route_owner["items"] = value
+        else:
+            self._view_items = value
 
     def roleNames(self):
         return {self.BASE + i: QByteArray(n.encode()) for i, n in enumerate(self.ROLES)}
 
     def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.items)
+        return 0 if parent.isValid() else len(self._view_items)
 
     def data(self, index, role=0):
-        if not index.isValid() or not (0 <= index.row() < len(self.items)):
+        if not index.isValid():
             return None
         i = role - self.BASE
         if not (0 <= i < len(self.ROLES)):
             return None
         name = self.ROLES[i]
-        it = self.items[index.row()]
+        if not (0 <= index.row() < len(self._view_items)):
+            return None
+        it = self._view_items[index.row()]
         if name == "segments":
             return it.get("segments") or []
         if name in ("card", "plan"):
@@ -675,14 +694,20 @@ class MessagesModel(QAbstractListModel):
         return it.get(name, "") or ""
 
     def reset(self, items):
+        if self._route is not None:
+            self.items = list(items)
+            return
         self.beginResetModel()
-        self.items = items
+        self._view_items = items
         self.endResetModel()
 
     def append(self, item):
-        n = len(self.items)
+        if self._route is not None:
+            self._route.append(item)
+            return
+        n = len(self._view_items)
         self.beginInsertRows(QModelIndex(), n, n)
-        self.items.append(item)
+        self._view_items.append(item)
         self.endInsertRows()
 
     def _roles_for(self, fields):
@@ -697,7 +722,7 @@ class MessagesModel(QAbstractListModel):
         # reset tool rows (and their expanded state) while the reply streamed.
         changed = {k: v for k, v in fields.items() if last.get(k) != v}
         last.update(fields)
-        if not changed:
+        if not changed or self._route is not None:
             return
         idx = self.index(len(self.items) - 1, 0)
         self.dataChanged.emit(idx, idx, self._roles_for(changed))
@@ -714,6 +739,8 @@ class MessagesModel(QAbstractListModel):
             return False
         # Cards and plans may be mutated in place by callers, so notify every given role.
         self.items[i].update(fields)
+        if self._route is not None:
+            return True
         idx = self.index(i, 0)
         self.dataChanged.emit(idx, idx, self._roles_for(fields))
         return True
@@ -829,6 +856,17 @@ class Backend(QObject):
         self._deferred_image = ""
         self._plan_running = False
         self._plan_chat_id = ""
+        # Background chats: chat id -> parked session (chat dict, live message list, generation state).
+        self._bg = {}
+        self._route_cid = ""        # chat id whose parked session is currently routed, "" = visible chat
+        self._deleted_ids = set()
+        self._uid_chat = {}         # media/translation/analysis uid -> originating chat id
+        self._token_chat = {}       # agent tool token -> originating chat id
+        self._wait_chat = {}        # chat-wait token -> originating chat id
+        self._reply_chat = {}       # id(QNetworkReply) -> (reply, originating chat id)
+        self._index_roots = {}      # project root -> chat id that started its indexing
+        self._token_seq = 0
+        self._deferred_chat = ""
         self._analysis_chats = {}   # uid -> chat id of audio analyses still running
         self.imageGenChanged.connect(self.pluginsChanged)
         self.currentModelChanged.connect(self.pluginsChanged)
@@ -921,7 +959,11 @@ class Backend(QObject):
         self.render_timer = QTimer(self)
         self.render_timer.setSingleShot(True)
         self.render_timer.setInterval(70)
-        self.render_timer.timeout.connect(self._render)
+        self.render_timer.timeout.connect(self._render_tick)
+        ig.interrupt_guard = self._allow_comfy_interrupt
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop_all_chats)
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(5000)
         self.status_timer.timeout.connect(self.checkStatus)
@@ -955,13 +997,27 @@ class Backend(QObject):
     def _get_busy_chat_ids(self):
         """Chat ids with a process running: generation in the open chat, a running audio plan, audio analysis."""
         ids = []
-        cur = self._chat["id"] if self._chat else ""
-        if self._busy and cur:
+        cur = self._visible_cid()
+        vis_busy, vis_plan, vis_plan_chat = self._busy, self._plan_running, self._plan_chat_id
+        if self._route_cid:
+            # Reading while a background chat is routed: the visible chat's state is saved aside.
+            saved = getattr(self, "_route_saved_state", None) or {}
+            vis_busy = bool(saved.get("_busy"))
+            vis_plan = bool(saved.get("_plan_running"))
+            vis_plan_chat = saved.get("_plan_chat_id") or ""
+        if vis_busy and cur:
             ids.append(cur)
-        if self._plan_running and self._plan_chat_id and self._plan_chat_id not in ids:
-            ids.append(self._plan_chat_id)
+        if vis_plan and vis_plan_chat and vis_plan_chat not in ids:
+            ids.append(vis_plan_chat)
+        for cid, sess in self._bg.items():
+            st = sess["state"]
+            if st.get("_busy") and cid not in ids:
+                ids.append(cid)
+            pc = st.get("_plan_chat_id") or ""
+            if st.get("_plan_running") and pc and pc not in ids:
+                ids.append(pc)
         for cid in self._analysis_chats.values():
-            if cid and cid not in ids:
+            if cid and cid not in ids and cid not in self._deleted_ids:
                 ids.append(cid)
         return ids
 
@@ -1059,6 +1115,20 @@ class Backend(QObject):
             self.showWindow()
 
     @Slot()
+    def _stop_all_chats(self):
+        """App quit: stop the displayed chat's task and every background chat's task."""
+        try:
+            self._stop_current()
+        except Exception:
+            pass
+        for cid in list(self._bg):
+            if cid in self._bg:
+                try:
+                    with self._route_to(cid):
+                        self._stop_current()
+                except Exception:
+                    pass
+
     def quitApp(self):
         self._quitting = True
         if self._tray is not None:
@@ -1628,6 +1698,8 @@ class Backend(QObject):
             return
         speed = (n / (d / 1e9)) if n and d else 0.0
         self._usage = {"prompt": pe, "eval": n, "speed": speed}
+        if self._route_cid:
+            return  # background chat: keep its usage, leave the visible info panel alone
         if speed:
             self._speed_hist = (self._speed_hist + [round(speed, 1)])[-12:]
         self.infoChanged.emit()
@@ -1635,15 +1707,18 @@ class Backend(QObject):
     def _set_busy(self, b):
         if b != self._busy:
             self._busy = b
-            if b and getattr(self, "_editing_index", -1) != -1:
+            if b and getattr(self, "_editing_index", -1) != -1 and not self._route_cid:
                 self._set_editing_index(-1)
-            self.busyChanged.emit()
-        self._emit_busy_chats()
+            if not self._route_cid:
+                self.busyChanged.emit()
+        if not self._route_cid:
+            self._emit_busy_chats()
 
     def _set_waiting(self, b):
         if b != self._waiting:
             self._waiting = b
-            self.waitingChanged.emit()
+            if not self._route_cid:
+                self.waitingChanged.emit()
 
     # ---------- settings / storage ----------
     def _load_settings(self):
@@ -1721,6 +1796,8 @@ class Backend(QObject):
 
     def _persist(self):
         if not self._chat:
+            return
+        if self._chat.get("id") in self._deleted_ids:
             return
         msgs = []
         for m in self.msgs.items:
@@ -1887,6 +1964,7 @@ class Backend(QObject):
         r.readyRead.connect(self._on_ready)
         r.finished.connect(self._on_finished)
         self._reply = r
+        self._reply_chat[id(r)] = (r, self._active_cid())
         self._set_busy(True)
         self._set_waiting(True)
 
@@ -1921,8 +1999,21 @@ class Backend(QObject):
                 self._note_usage(o)
         return delta
 
+    def _reply_route(self, r):
+        ent = self._reply_chat.get(id(r))
+        if ent is None or ent[0] is not r:
+            return ""
+        return ent[1]
+
     def _on_ready(self):
         r = self.sender()
+        cid = self._reply_route(r)
+        if cid and cid in self._deleted_ids:
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            self._on_ready_here(r)
+
+    def _on_ready_here(self, r):
         if r is not self._reply:
             return
         self._buf += bytes(r.readAll())
@@ -2008,6 +2099,18 @@ class Backend(QObject):
 
     def _on_finished(self):
         r = self.sender()
+        cid = self._reply_route(r)
+        self._reply_chat.pop(id(r), None)
+        if cid and cid in self._deleted_ids:
+            try:
+                r.deleteLater()
+            except RuntimeError:
+                pass
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            self._on_finished_here(r)
+
+    def _on_finished_here(self, r):
         if r is not self._reply:
             return
         self._buf += bytes(r.readAll())
@@ -2068,7 +2171,7 @@ class Backend(QObject):
             self._agent_steps += 1
             self._begin_agent_calls(agent_calls)
             return
-        self.render_timer.stop()
+        self._stop_render_timer()
         ans = self._render()
         steps = [st for st in (aplan.normalize_step(n, a) for n, a in self._tool_calls) if st]
         if not steps and not self._aborted:
@@ -2089,7 +2192,8 @@ class Backend(QObject):
             self.errorOccurred.emit(err)
         self.replyFinished.emit(ans, err)
         if self._deferred_image:
-            QTimer.singleShot(250, self._run_deferred_image)
+            cid = self._active_cid()
+            QTimer.singleShot(250, lambda cid=cid: self._run_deferred_image(cid))
 
 
     def _drop_active_reply(self):
@@ -2303,7 +2407,7 @@ class Backend(QObject):
     def _begin_agent_calls(self, calls):
         """Queue the model's tool calls. Project and read-only app tools run directly;
         mutating app tools wait for Allow/Deny on their card in the chat."""
-        self.render_timer.stop()
+        self._stop_render_timer()
         self._render()
         last = self.msgs.items[-1] if self.msgs.items else {}
         log = list(last.get("toolLog") or [])
@@ -2335,7 +2439,9 @@ class Backend(QObject):
                           "log": len(log), "result": None})
             log.append(entry)
         self.msgs.update_last(toolLog=log)
-        self._pending_token += 1
+        self._token_seq += 1
+        self._pending_token = self._token_seq
+        self._token_chat[self._pending_token] = self._active_cid()
         self._pending = {"calls": queue, "i": 0, "content": self._content or "",
                          "uid": last.get("uid", ""), "token": self._pending_token}
         self._set_waiting(False)
@@ -2410,6 +2516,13 @@ class Backend(QObject):
 
     @Slot(int, bool, str)
     def _on_app_tool_done(self, token, ok, text):
+        cid = self._token_chat.get(token, "")
+        if cid and cid in self._deleted_ids:
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            self._on_app_tool_done_here(token, ok, text)
+
+    def _on_app_tool_done_here(self, token, ok, text):
         p = self._pending
         if not p or p["token"] != token:
             return
@@ -2467,7 +2580,7 @@ class Backend(QObject):
             if c["approval"] == "pending":
                 self._set_tool_entry(c["log"], state="denied", result="Cancelled")
         if mark_stopped:
-            self.render_timer.stop()
+            self._stop_render_timer()
             ans = self._render()
             self._stats = (self._stats + " · " if self._stats else "") + "stopped"
             self.msgs.update_last(streaming=False, stats=self._stats)
@@ -2509,22 +2622,38 @@ class Backend(QObject):
     def _wait_then_resume_chat(self):
         started = bool(self._content or self._thinking)
         line = "Connection lost — waiting for Ollama to return…" if started else "Waiting for connection to Ollama…"
-        self.render_timer.stop()
+        self._stop_render_timer()
         # drop the broken partial fragment; the resumed answer starts clean
         self._content, self._thinking, self._buf = "", "", b""
         self._show_chat_status(line)
         self._set_busy(True)
         self._chat_wait_active = True
-        self._chat_wait_token = getattr(self, "_chat_wait_token", 0) + 1
+        self._token_seq += 1
+        self._chat_wait_token = self._token_seq
         token = self._chat_wait_token
+        self._wait_chat[token] = self._active_cid()
         self._chat_wait_step = 0
         self._chat_wait_line = line
         QTimer.singleShot(0, lambda: self._poll_chat_wait(token))
 
     def _poll_chat_wait(self, token):
+        cid = self._wait_chat.get(token, "")
+        if cid and cid in self._deleted_ids:
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            self._poll_chat_wait_here(token)
+
+    def _poll_chat_wait_here(self, token):
         if token != getattr(self, "_chat_wait_token", 0) or not getattr(self, "_chat_wait_active", False):
             return
         def done(r):
+            cid = self._wait_chat.get(token, "")
+            if cid and cid in self._deleted_ids:
+                return
+            with self._route_to(cid if cid in self._bg else ""):
+                done_here(r)
+
+        def done_here(r):
             if token != self._chat_wait_token or not self._chat_wait_active:
                 return
             ok = r.error() == QNetworkReply.NetworkError.NoError
@@ -2541,7 +2670,7 @@ class Backend(QObject):
         self._get("/api/version", done, timeout=3000)
 
     def _finish_chat_wait_stopped(self):
-        self.render_timer.stop()
+        self._stop_render_timer()
         if self.msgs.items and self.msgs.items[-1].get("msgRole") == "assistant":
             self.msgs.update_last(msgText="", segments=[], streaming=False, stats="stopped")
         self._set_waiting(False)
@@ -2551,12 +2680,16 @@ class Backend(QObject):
 
     @Slot()
     def stop(self):
-        """Stop whatever is running in this chat: chat generation, tools, translation, image generation."""
+        """Stop whatever is running in the displayed chat only: chat generation, tools, translation, image generation."""
         if getattr(self, "_enhancing", False):
             self.cancelEnhance()
+        self._stop_current()
+
+    def _stop_current(self):
+        """Stop the task of the chat whose state is currently active (visible, or routed background chat)."""
         if self._translate_cancel is not None:
             self._translate_cancel.set()
-            plug_translator.abort_active_requests()
+            plug_translator.abort_active_requests(self._translate_cancel)
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
@@ -2585,16 +2718,195 @@ class Backend(QObject):
         elif self._pending:
             self._cancel_pending(mark_stopped=True)
 
+
+    # ---------- background chats: keep running processes alive across chat switches ----------
+    _RUN_FIELDS = (
+        "_reply", "_buf", "_content", "_thinking", "_err", "_aborted", "_t0", "_stream_done", "_stats",
+        "_tool_calls", "_body", "_restart_silent", "_pending", "_pending_token",
+        "_translate_cancel", "_image_cancel", "_video_cancel", "_video_waiting",
+        "_music_cancel", "_music_waiting", "_chat_wait_active", "_chat_wait_token", "_chat_wait_step",
+        "_chat_wait_line", "_thinking_prefix", "_answer_prefix", "_agent_steps", "_project_tools_on",
+        "_app_tools_on", "_turn_messages", "_deferred_image", "_usage", "_waiting",
+        "_plan_running", "_plan_chat_id", "_busy",
+    )
+
+    def _idle_run_state(self):
+        return {
+            "_reply": None, "_buf": b"", "_content": "", "_thinking": "", "_err": "", "_aborted": False,
+            "_t0": 0.0, "_stream_done": False, "_stats": "", "_tool_calls": [], "_body": None,
+            "_restart_silent": False, "_pending": None, "_pending_token": 0,
+            "_translate_cancel": None, "_image_cancel": None, "_video_cancel": None, "_video_waiting": None,
+            "_music_cancel": None, "_music_waiting": None, "_chat_wait_active": False,
+            "_chat_wait_token": 0, "_chat_wait_step": 0, "_chat_wait_line": "",
+            "_thinking_prefix": "", "_answer_prefix": "", "_agent_steps": 0, "_project_tools_on": False,
+            "_app_tools_on": False, "_turn_messages": None, "_deferred_image": "", "_usage": {},
+            "_waiting": False, "_plan_running": False, "_plan_chat_id": "", "_busy": False,
+        }
+
+    def _snapshot_run_state(self):
+        return {k: getattr(self, k, None) for k in self._RUN_FIELDS}
+
+    def _apply_run_state(self, st):
+        for k, v in st.items():
+            setattr(self, k, v)
+
+    def _visible_cid(self):
+        return self._chat["id"] if self._chat else ""
+
+    def _active_cid(self):
+        """Chat id that the code currently running belongs to (background route or visible chat)."""
+        return self._route_cid or self._visible_cid()
+
+    def _chat_is_running(self, cid):
+        if not cid:
+            return False
+        if cid == self._visible_cid() and not self._route_cid:
+            busy = self._busy or self._plan_running
+        elif cid in self._bg:
+            st = self._bg[cid]["state"]
+            busy = bool(st.get("_busy") or st.get("_plan_running"))
+        else:
+            busy = False
+        if busy:
+            return True
+        if cid in self._analysis_chats.values():
+            return True
+        items = self.msgs._view_items if (cid == self._visible_cid() and not self._route_cid) else \
+            (self._bg.get(cid) or {}).get("items", [])
+        for m in items:
+            if m.get("kind") == "folder" and (m.get("card") or {}).get("indexState") == "indexing":
+                return True
+        return False
+
+    def _park_visible_chat(self):
+        """Keep the visible chat's live state if it has a running process."""
+        cid = self._visible_cid()
+        if not cid or not self._chat_is_running(cid):
+            return
+        self._bg[cid] = {"chat": self._chat, "items": self.msgs._view_items, "state": self._snapshot_run_state()}
+
+    def _leave_visible_chat(self):
+        self._park_visible_chat()
+        self._apply_run_state(self._idle_run_state())
+        self._kick_render_timer()
+
+    def _take_parked(self, cid):
+        return self._bg.pop(cid, None)
+
+    @contextmanager
+    def _route_to(self, cid):
+        """Run a block as if chat cid were the visible chat, if it is parked in the background."""
+        if not cid or cid not in self._bg or self._route_cid == cid:
+            yield
+            return
+        sess = self._bg[cid]
+        saved_state = self._snapshot_run_state()
+        saved_chat = self._chat
+        saved_route, saved_owner, saved_cid = self.msgs._route, self.msgs._route_owner, self._route_cid
+        self._route_saved_state = saved_state
+        self._apply_run_state(sess["state"])
+        self._chat = sess["chat"]
+        self.msgs._route = sess["items"]
+        self.msgs._route_owner = sess
+        self._route_cid = cid
+        try:
+            yield
+        finally:
+            sess["state"] = self._snapshot_run_state()
+            sess["chat"] = self._chat
+            self._apply_run_state(saved_state)
+            self._chat = saved_chat
+            self.msgs._route = saved_route
+            self.msgs._route_owner = saved_owner
+            self._route_cid = saved_cid
+            self._route_saved_state = None
+            if not self._chat_is_running(cid) and cid in self._bg:
+                # finished in the background: its state is on disk; drop the parked session
+                self._bg.pop(cid, None)
+            self._emit_busy_chats()
+
+    def _chat_of_uid(self, uid):
+        cid = self._uid_chat.get(uid)
+        if cid:
+            return cid
+        for c, sess in self._bg.items():
+            if any(m.get("uid") == uid for m in sess["items"]):
+                return c
+        return ""
+
+    def _bind_uid(self, uid):
+        cid = self._active_cid()
+        if uid and cid:
+            self._uid_chat[uid] = cid
+
+    def _owner_of_uid(self, uid):
+        """Chat id that owns uid, if that chat is parked in the background; else ""."""
+        cid = self._chat_of_uid(uid) or self._analysis_chats.get(uid, "")
+        if cid and cid in self._bg and cid != self._route_cid:
+            return cid
+        return ""
+
+    def _uid_deleted(self, uid):
+        cid = self._uid_chat.get(uid) or self._analysis_chats.get(uid, "")
+        return bool(cid) and cid in self._deleted_ids
+
+    def _stream_active_here(self):
+        return self._reply is not None
+
+    def _any_stream_active(self):
+        if self._reply is not None and not self._route_cid:
+            return True
+        if self._route_cid and (getattr(self, "_route_saved_state", None) or {}).get("_reply") is not None:
+            return True
+        return any(sess["state"].get("_reply") is not None for sess in self._bg.values())
+
+    def _stop_render_timer(self):
+        self.render_timer.stop()
+        self._kick_render_timer()
+
+    def _kick_render_timer(self):
+        if self._any_stream_active() and not self.render_timer.isActive():
+            self.render_timer.start()
+
+    def _render_tick(self):
+        """Render streamed text for the visible chat and every background chat that is streaming."""
+        if not self._route_cid and self._reply is not None:
+            self._render()
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is not None and sess["state"].get("_reply") is not None:
+                with self._route_to(cid):
+                    self._render()
+
+    def _comfy_jobs_active(self):
+        def n(st):
+            return sum(1 for k in ("_image_cancel", "_video_cancel", "_music_cancel") if st.get(k) is not None)
+        total = n(self._snapshot_run_state())
+        if self._route_cid:
+            total += n(getattr(self, "_route_saved_state", None) or {})
+        for sess in self._bg.values():
+            total += n(sess["state"])
+        return total
+
+    def _allow_comfy_interrupt(self):
+        # Interrupting ComfyUI stops whatever it is rendering now, so skip it while another
+        # chat's image/video/music job may be the one running. The cancelled job still ends.
+        return self._comfy_jobs_active() <= 1
+
     # ---------- chats ----------
     @Slot()
     def newChat(self):
         self._set_editing_index(-1)
-        self.stop()
+        # A running process in the current chat keeps running in the background.
+        self._leave_visible_chat()
         self._chat = None
         self.msgs.reset([])
         self._usage = {}
         self.infoChanged.emit()
         self.currentChatIdChanged.emit()
+        self.busyChanged.emit()
+        self.waitingChanged.emit()
+        self._emit_busy_chats()
         self._sync_project_watcher()
 
     @Slot(str)
@@ -2602,12 +2914,26 @@ class Backend(QObject):
         if self._chat and self._chat["id"] == cid:
             return
         self._set_editing_index(-1)
-        self.stop()
-        try:
-            c = json.loads((CHATS / f"{cid}.json").read_text())
-        except Exception as e:
-            self.errorOccurred.emit(f"Could not open the chat: {e}")
+        parked = self._bg.get(cid)
+        c = None
+        if parked is None:
+            try:
+                c = json.loads((CHATS / f"{cid}.json").read_text())
+            except Exception as e:
+                self.errorOccurred.emit(f"Could not open the chat: {e}")
+                return
+        # A running process in the current chat keeps running in the background.
+        self._leave_visible_chat()
+        parked = self._take_parked(cid)
+        if parked is not None:
+            self._show_parked(parked)
             return
+        if c is None:
+            try:
+                c = json.loads((CHATS / f"{cid}.json").read_text())
+            except Exception as e:
+                self.errorOccurred.emit(f"Could not open the chat: {e}")
+                return
         items = []
         for m in c.get("messages", []):
             items.append({"msgRole": m.get("role", "user"), "msgText": m.get("content", ""),
@@ -2631,6 +2957,9 @@ class Backend(QObject):
         self._usage = dict(last_usage)
         self.infoChanged.emit()
         self.currentChatIdChanged.emit()
+        self.busyChanged.emit()
+        self.waitingChanged.emit()
+        self._emit_busy_chats()
         proj = _chat_project(c)
         if proj.get("path"):
             self._chat["project"] = proj
@@ -2644,6 +2973,25 @@ class Backend(QObject):
                 self._start_project_index(proj["path"], uid, rebuild=False)
         self._sync_project_watcher()
 
+
+    def _show_parked(self, sess):
+        """Show a chat that kept running in the background, with its live messages and state."""
+        self._chat = sess["chat"]
+        self.msgs.reset(sess["items"])
+        self._apply_run_state(sess["state"])
+        self.infoChanged.emit()
+        self.currentChatIdChanged.emit()
+        self.busyChanged.emit()
+        self.waitingChanged.emit()
+        self.planRunningChanged.emit()
+        self._emit_busy_chats()
+        self._kick_render_timer()
+        if self._reply is not None:
+            self._render()
+        proj = _chat_project(self._chat)
+        if proj.get("path"):
+            self._chat["project"] = proj
+        self._sync_project_watcher()
 
     @Slot()
     def toggleArchivedSection(self):
@@ -2659,6 +3007,8 @@ class Backend(QObject):
             self.errorOccurred.emit(f"Could not update the chat: {e}")
             return False
         data[key] = bool(value)
+        if cid in self._bg:
+            self._bg[cid]["chat"][key] = bool(value)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
         tmp.replace(path)
@@ -2677,12 +3027,26 @@ class Backend(QObject):
 
     @Slot(str)
     def deleteChat(self, cid):
-        try:
-            (CHATS / f"{cid}.json").unlink()
-        except Exception:
-            pass
+        # Stop only this chat's task, and never let a late result write the file back.
+        self._deleted_ids.add(cid)
         if self._chat and self._chat["id"] == cid:
+            self._stop_current()
+            self._bg.pop(cid, None)
+            try:
+                (CHATS / f"{cid}.json").unlink()
+            except Exception:
+                pass
             self.newChat()
+        else:
+            if cid in self._bg:
+                with self._route_to(cid):
+                    self._stop_current()
+                self._bg.pop(cid, None)
+            try:
+                (CHATS / f"{cid}.json").unlink()
+            except Exception:
+                pass
+        self._emit_busy_chats()
         self._load_index()
 
     @Slot(str)
@@ -2750,6 +3114,7 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "user", "msgText": prompt, "segments": [], "isNew": True})
         uid = uuid.uuid4().hex[:10]
         dest = IMAGES / f"{uid}.png"
+        self._bind_uid(uid)
         card = {"prompt": prompt, "path": str(dest), "url": QUrl.fromLocalFile(str(dest)).toString(),
                 "model": self._image_model, "label": ig.model_info(self._image_model)["label"],
                 "width": ig.parse_size(self._image_size)[0], "height": ig.parse_size(self._image_size)[1],
@@ -2795,6 +3160,15 @@ class Backend(QObject):
         threading.Thread(target=job, daemon=True, name=f"image-{uid}").start()
 
     def _on_image_done(self, uid, res):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_image_done_here(uid, res)
+        return self._on_image_done_here(uid, res)
+
+    def _on_image_done_here(self, uid, res):
         self._image_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -2813,6 +3187,15 @@ class Backend(QObject):
         self.imageFinished.emit(uid, "")
 
     def _on_image_failed(self, uid, err):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_image_failed_here(uid, err)
+        return self._on_image_failed_here(uid, err)
+
+    def _on_image_failed_here(self, uid, err):
         self._image_cancel = None
         self._set_busy(False)
         if not self._comfy_online or "not running" in (err or ""):
@@ -2842,7 +3225,16 @@ class Backend(QObject):
         return self._video_downloader.start(model)
 
     def _on_video_download(self, snap):
-        self.pluginsChanged.emit()
+        self._on_video_download_here(snap)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is not None and sess["state"].get("_video_waiting"):
+                with self._route_to(cid):
+                    self._on_video_download_here(snap, emit=False)
+
+    def _on_video_download_here(self, snap, emit=True):
+        if emit:
+            self.pluginsChanged.emit()
         job = getattr(self, "_video_waiting", None)
         if not job:
             return
@@ -2935,6 +3327,15 @@ class Backend(QObject):
         return True
 
     def _video_status(self, uid, line):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._video_status_here(uid, line)
+        return self._video_status_here(uid, line)
+
+    def _video_status_here(self, uid, line):
         i, c = self._card(uid)
         if c is not None and c.get("state") == "generating":
             c.update(stage=line)
@@ -2942,6 +3343,7 @@ class Backend(QObject):
 
     def _start_video(self, job):
         uid = uuid.uuid4().hex[:10]
+        self._bind_uid(uid)
         VIDEOS.mkdir(parents=True, exist_ok=True)
         dest = VIDEOS / f"{uid}.mp4"
         labels = {"t2v": "Text to video", "i2v": "Image to video", "v2v": "Video restyle", "edit": "Video edit"}
@@ -3017,6 +3419,15 @@ class Backend(QObject):
         threading.Thread(target=job_fn, daemon=True, name=f"video-{uid}").start()
 
     def _on_video_progress(self, uid, frac, stage):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_video_progress_here(uid, frac, stage)
+        return self._on_video_progress_here(uid, frac, stage)
+
+    def _on_video_progress_here(self, uid, frac, stage):
         i, c = self._card(uid)
         if c is not None and c.get("state") == "generating":
             if stage.startswith("Step"):
@@ -3025,6 +3436,15 @@ class Backend(QObject):
             self.msgs.update_uid(uid, card=c)
 
     def _finish_video(self, uid, res, err):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._finish_video_here(uid, res, err)
+        return self._finish_video_here(uid, res, err)
+
+    def _finish_video_here(self, uid, res, err):
         self._video_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -3071,7 +3491,16 @@ class Backend(QObject):
         return self._music_downloader.start(model)
 
     def _on_music_download(self, snap):
-        self.pluginsChanged.emit()
+        self._on_music_download_here(snap)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is not None and sess["state"].get("_music_waiting"):
+                with self._route_to(cid):
+                    self._on_music_download_here(snap, emit=False)
+
+    def _on_music_download_here(self, snap, emit=True):
+        if emit:
+            self.pluginsChanged.emit()
         job = getattr(self, "_music_waiting", None)
         if not job:
             return
@@ -3172,6 +3601,15 @@ class Backend(QObject):
         return True
 
     def _music_status(self, uid, line):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._music_status_here(uid, line)
+        return self._music_status_here(uid, line)
+
+    def _music_status_here(self, uid, line):
         i, c = self._card(uid)
         if c is not None and c.get("state") == "generating":
             c.update(stage=line)
@@ -3179,6 +3617,7 @@ class Backend(QObject):
 
     def _start_music(self, job):
         uid = uuid.uuid4().hex[:10]
+        self._bind_uid(uid)
         MUSIC.mkdir(parents=True, exist_ok=True)
         dest = MUSIC / f"{uid}.{job['format']}"
         labels = {"t2m": "Text to music", "remix": "Remix", "fx": "Audio effect"}
@@ -3253,6 +3692,15 @@ class Backend(QObject):
         threading.Thread(target=job_fn, daemon=True, name=f"music-{uid}").start()
 
     def _on_music_progress(self, uid, frac, stage):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_music_progress_here(uid, frac, stage)
+        return self._on_music_progress_here(uid, frac, stage)
+
+    def _on_music_progress_here(self, uid, frac, stage):
         i, c = self._card(uid)
         if c is not None and c.get("state") == "generating":
             if stage.startswith("Step"):
@@ -3261,6 +3709,15 @@ class Backend(QObject):
             self.msgs.update_uid(uid, card=c)
 
     def _finish_music(self, uid, res, err):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._finish_music_here(uid, res, err)
+        return self._finish_music_here(uid, res, err)
+
+    def _finish_music_here(self, uid, res, err):
         self._music_cancel = None
         self._set_busy(False)
         i, c = self._card(uid)
@@ -3466,7 +3923,13 @@ class Backend(QObject):
         self._deferred_image = prompt
         return True, "Image generation will start when this reply is finished; the picture appears in the chat."
 
-    def _run_deferred_image(self):
+    def _run_deferred_image(self, cid=""):
+        if cid and cid in self._deleted_ids:
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            self._run_deferred_image_here()
+
+    def _run_deferred_image_here(self):
         prompt, self._deferred_image = self._deferred_image, ""
         if prompt and not self._busy:
             self.generateImage(prompt)
@@ -3530,6 +3993,7 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "assistant", "msgText": "", "thinking": "", "segments": [],
                           "streaming": True, "isNew": True, "modelName": "Translator", "uid": uid,
                           "toolLog": [], "stats": ""})
+        self._bind_uid(uid)
         self._persist()
         self._set_busy(True)
         cancel = threading.Event()
@@ -3682,6 +4146,15 @@ class Backend(QObject):
 
     @Slot(str, str)
     def _on_translation_progress(self, uid, line):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_translation_progress_here(uid, line)
+        return self._on_translation_progress_here(uid, line)
+
+    def _on_translation_progress_here(self, uid, line):
         idx = next((i for i, m in enumerate(self.msgs.items) if m.get("uid") == uid), -1)
         if idx < 0 or not self.msgs.items[idx].get("streaming"):
             return
@@ -3689,6 +4162,15 @@ class Backend(QObject):
 
     @Slot(str, bool, str, str)
     def _on_translation_done(self, uid, ok, text, meta):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_translation_done_here(uid, ok, text, meta)
+        return self._on_translation_done_here(uid, ok, text, meta)
+
+    def _on_translation_done_here(self, uid, ok, text, meta):
         parts = meta.split("\x00")
         note = parts[0] if parts else ""
         lang = parts[1] if len(parts) > 1 else ""
@@ -3811,6 +4293,7 @@ class Backend(QObject):
         root = Path(path).resolve()
         self._ensure_chat()
         uid = uuid.uuid4().hex[:10]
+        self._bind_uid(uid)
         card = {
             "folder": root.name or str(root),
             "path": str(root),
@@ -4001,6 +4484,9 @@ class Backend(QObject):
 
     def _start_project_index(self, root, uid, rebuild=False):
         root = str(Path(root).resolve())
+        if uid:
+            self._bind_uid(uid)
+            self._index_roots[root] = self._active_cid()
         w = self.worker
 
         def job():
@@ -4044,6 +4530,15 @@ class Backend(QObject):
             self.msgs.update_uid(uid, card=card)
 
     def _on_index_progress(self, uid, done, total, stage):
+        self._on_index_progress_here(uid, done, total, stage)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is None or not any(m.get("kind") == "folder" for m in sess["items"]):
+                continue
+            with self._route_to(cid):
+                self._on_index_progress_here(uid, done, total, stage)
+
+    def _on_index_progress_here(self, uid, done, total, stage):
         root = ""
         if uid:
             i = self.msgs.row_of(uid)
@@ -4060,6 +4555,15 @@ class Backend(QObject):
         self.projectIndexChanged.emit()
 
     def _on_index_done(self, uid, stats):
+        self._on_index_done_here(uid, stats)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is None or not any(m.get("kind") == "folder" for m in sess["items"]):
+                continue
+            with self._route_to(cid):
+                self._on_index_done_here(uid, stats)
+
+    def _on_index_done_here(self, uid, stats):
         stats = stats or {}
         root = stats.get("root") or ""
         files = int(stats.get("files") or 0)
@@ -4080,6 +4584,15 @@ class Backend(QObject):
         self._persist()
 
     def _on_index_failed(self, uid, err):
+        self._on_index_failed_here(uid, err)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is None or not any(m.get("kind") == "folder" for m in sess["items"]):
+                continue
+            with self._route_to(cid):
+                self._on_index_failed_here(uid, err)
+
+    def _on_index_failed_here(self, uid, err):
         if uid:
             i = self.msgs.row_of(uid)
             if i >= 0:
@@ -4112,8 +4625,9 @@ class Backend(QObject):
             self._watchers[path] = watcher
 
     def _run_analysis(self, uid, path, asr):
-        chat_id = self._chat["id"] if self._chat else ""
+        chat_id = self._active_cid()
         self._analysis_chats[uid] = chat_id
+        self._bind_uid(uid)
         self._emit_busy_chats()
         try:
             aa.TRANSCRIBE_MAX_SECONDS = int(self._plugins.get("voice").get("max_seconds"))
@@ -4132,15 +4646,40 @@ class Backend(QObject):
 
     def _card(self, uid):
         i = self.msgs.row_of(uid)
-        return (i, dict(self.msgs.items[i].get("card") or {})) if i >= 0 else (-1, None)
+        if i >= 0:
+            return (i, dict(self.msgs.items[i].get("card") or {}))
+        if self.msgs._route is None:
+            for sess in list(self._bg.values()):
+                for j, it in enumerate(list(sess["items"])):
+                    if it.get("uid") == uid:
+                        return (j, dict(it.get("card") or {}))
+        return (-1, None)
 
     def _on_progress(self, uid, frac, stage):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_progress_here(uid, frac, stage)
+        return self._on_progress_here(uid, frac, stage)
+
+    def _on_progress_here(self, uid, frac, stage):
         i, c = self._card(uid)
         if c is not None:
             c.update(progress=frac, stage=stage)
             self.msgs.update_uid(uid, card=c)
 
     def _on_analysis_done(self, uid, res):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_analysis_done_here(uid, res)
+        return self._on_analysis_done_here(uid, res)
+
+    def _on_analysis_done_here(self, uid, res):
         i, c = self._card(uid)
         fields = {"state": "done", "progress": 1.0, "stage": "Done", "report": res["report"],
                   "waveform": res["waveform"], "spectrogram": res["spectrogram"], "error": ""}
@@ -4155,6 +4694,15 @@ class Backend(QObject):
         self.analysisFinished.emit(uid, "")
 
     def _on_analysis_failed(self, uid, err):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_analysis_failed_here(uid, err)
+        return self._on_analysis_failed_here(uid, err)
+
+    def _on_analysis_failed_here(self, uid, err):
         i, c = self._card(uid)
         if c is not None:
             c.update(state="error", error=err, stage="Error")
@@ -4165,6 +4713,8 @@ class Backend(QObject):
         self.analysisFinished.emit(uid, err)
 
     def _patch_saved(self, chat_id, uid, fields):
+        if chat_id in self._deleted_ids:
+            return
         try:
             f = CHATS / f"{chat_id}.json"
             c = json.loads(f.read_text())
@@ -4207,8 +4757,10 @@ class Backend(QObject):
     def _set_plan_running(self, v):
         if v != self._plan_running:
             self._plan_running = v
-            self.planRunningChanged.emit()
-        self._emit_busy_chats()
+            if not self._route_cid:
+                self.planRunningChanged.emit()
+        if not self._route_cid:
+            self._emit_busy_chats()
 
     @Slot(str)
     def executePlan(self, uid):
@@ -4226,7 +4778,8 @@ class Backend(QObject):
         plan.pop("output", None)
         plan.pop("backend", None)
         self.msgs.update_uid(uid, plan=plan)
-        self._plan_chat_id = self._chat["id"] if self._chat else ""
+        self._plan_chat_id = self._active_cid()
+        self._bind_uid(uid)
         self._set_plan_running(True)
         w = self.worker
         steps = plan["steps"]
@@ -4240,6 +4793,15 @@ class Backend(QObject):
         threading.Thread(target=job, daemon=True, name=f"plan-{uid}").start()
 
     def _on_step(self, uid, k, state, result):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_step_here(uid, k, state, result)
+        return self._on_step_here(uid, k, state, result)
+
+    def _on_step_here(self, uid, k, state, result):
         i = self.msgs.row_of(uid)
         if i < 0:
             return
@@ -4249,6 +4811,15 @@ class Backend(QObject):
             self.msgs.update_uid(uid, plan=plan)
 
     def _on_plan_output(self, uid, payload):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_plan_output_here(uid, payload)
+        return self._on_plan_output_here(uid, payload)
+
+    def _on_plan_output_here(self, uid, payload):
         path, backend = payload, ""
         if payload.startswith("{"):
             try:
@@ -4259,6 +4830,15 @@ class Backend(QObject):
         self._plan_output[uid] = (path, backend)
 
     def _on_plan_done(self, uid, final):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_plan_done_here(uid, final)
+        return self._on_plan_done_here(uid, final)
+
+    def _on_plan_done_here(self, uid, final):
         i = self.msgs.row_of(uid)
         if i >= 0:
             plan = json.loads(json.dumps(self.msgs.items[i].get("plan") or {}))

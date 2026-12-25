@@ -19,10 +19,18 @@ _active_lock = threading.Lock()
 _active_responses = set()
 
 
-def abort_active_requests():
-    """Close every running translation request; the blocked reader then sees the cancel."""
+_active_cancel = {}  # id(response) -> cancel event of the job that owns the response
+
+
+def abort_active_requests(cancel=None):
+    """Close running translation requests; the blocked reader then sees the cancel.
+
+    With a cancel event, only requests started with that same event are closed, so stopping
+    one chat's translation leaves another chat's translation running.
+    """
     with _active_lock:
-        resps = list(_active_responses)
+        resps = [r for r in _active_responses
+                 if cancel is None or _active_cancel.get(id(r)) is cancel]
     for r in resps:
         try:
             sock = r.fp.raw._sock
@@ -119,12 +127,14 @@ def translate(text, language, model, timeout=180, instructions="", cancel=None):
                 if stream:
                     with _active_lock:
                         _active_responses.add(r)
+                        _active_cancel[id(r)] = cancel
                 try:
                     data = _read_response(r, stream, cancel)
                 finally:
                     if stream:
                         with _active_lock:
                             _active_responses.discard(r)
+                            _active_cancel.pop(id(r), None)
                 break
         except urllib.error.HTTPError as e:
             msg = e.read().decode(errors="replace")
