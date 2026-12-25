@@ -1870,6 +1870,11 @@ class Backend(QObject):
                 continue
             break
         self.msgs.reset(items[:end])
+        again = items[row] if row < len(items) else {}
+        text = (again.get("msgText") or "").strip()
+        if (again.get("kind") or "text") == "text" and text and self._maybe_translate_turn(text):
+            self._persist()
+            return
         self._launch_from_history()
 
     @Slot(int)

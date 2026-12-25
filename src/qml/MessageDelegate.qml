@@ -32,23 +32,22 @@ Item {
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
-    readonly property bool showStopButton: backend.busy && msg.isUser && msg.index === backend.stopAnchor
-    implicitHeight: body.implicitHeight + (showStopButton ? stopUnder.implicitHeight + Kirigami.Units.smallSpacing : 0)
+    implicitHeight: body.implicitHeight
 
-    // Small Stop button under the latest user message while this chat is generating or translating.
-    // Sized like the bouncing thinking dots row.
+    // Small anime-style Retry button left of a user message, vertically centered, only when nothing is running.
     AnimeIconButton {
-        id: stopUnder
-        objectName: "stopUnderMessage"
-        visible: msg.showStopButton
-        anchors.top: body.bottom
-        anchors.topMargin: Kirigami.Units.smallSpacing
-        anchors.right: body.right
-        buttonSize: Math.round(Kirigami.Units.gridUnit * 1.2)
-        glyphScale: 0.62
-        iconSource: (typeof sendStopIconPath !== "undefined") ? sendStopIconPath : ""
-        text: qsTr("Stop")
-        onClicked: backend.stop()
+        id: retryBeside
+        objectName: "retryBesideMessage"
+        visible: !backend.busy && msg.isUser && !msg.isAudio && !msg.isImage && !msg.isFolder && !msg.isFile
+        anchors.right: body.left
+        anchors.rightMargin: Kirigami.Units.smallSpacing
+        anchors.verticalCenter: body.verticalCenter
+        buttonSize: Math.round(Kirigami.Units.gridUnit * 1.25)
+        glyphScale: 0.78
+        iconSource: (typeof retryIconPath !== "undefined") ? retryIconPath : ""
+        text: qsTr("Retry")
+        opacity: visible ? (hovered ? 1 : 0.7) : 0
+        onClicked: backend.retryFromUser(msg.index)
     }
 
     // appearance: fade + slide
@@ -260,6 +259,8 @@ Item {
         ColumnLayout {
             id: assistantCol
             visible: !msg.isUser && !msg.isImage
+            readonly property bool headerVisible: assistantHeader.visible
+            readonly property bool thinkVisible: thinkBox.visible
             width: parent.width
             spacing: Kirigami.Units.smallSpacing
 
@@ -541,6 +542,7 @@ Item {
 
             // ----- answer: markdown + code blocks -----
             Repeater {
+                id: answerRepeater
                 model: msg.segments
                 delegate: Item {
                     id: seg
@@ -551,7 +553,7 @@ Item {
                     TextEdit {
                         id: md
                         visible: !seg.isCode
-                        width: parent.width
+                        width: parent.width - (msg.showStopInAnswer && index === 0 ? stopRow.reservedWidth : 0)
                         text: seg.isCode ? "" : seg.modelData.text
                         textFormat: TextEdit.MarkdownText
                         readOnly: true
@@ -604,6 +606,44 @@ Item {
                     Timer { id: resetTimer; interval: 1500; onTriggered: copyAll.done = false }
                 }
             }
+        }
+    }
+
+    // Small Stop button on the same row as the thinking dots / "Translating part …" progress text,
+    // right-aligned, while this chat is generating or translating.
+    readonly property bool showStopRow: backend.busy && !msg.isUser && !msg.isImage && msg.streaming
+                                        && msg.index === ListView.view.count - 1
+    readonly property bool showStopInAnswer: showStopRow && !assistantCol.headerVisible && !assistantCol.thinkVisible
+    QtObject {
+        id: stopRow
+        readonly property real reservedWidth: stopRowButton.width + Kirigami.Units.largeSpacing
+    }
+    AnimeIconButton {
+        id: stopRowButton
+        objectName: "stopUnderMessage"
+        visible: msg.showStopRow
+        buttonSize: Math.round(Kirigami.Units.gridUnit * 1.2)
+        glyphScale: 0.62
+        iconSource: (typeof sendStopIconPath !== "undefined") ? sendStopIconPath : ""
+        text: qsTr("Stop")
+        onClicked: backend.stop()
+        x: body.x + body.width - width
+        y: {
+            const col = assistantCol
+            let top = col.y
+            let h = stopRowButton.height
+            if (col.headerVisible) {
+                top += assistantHeader.y
+                h = assistantHeader.height
+            } else if (col.thinkVisible) {
+                top += thinkBox.y
+                h = Math.min(thinkBox.height, Kirigami.Units.gridUnit * 1.8)
+            } else if (answerRepeater.count > 0 && answerRepeater.itemAt(0)) {
+                const first = answerRepeater.itemAt(0)
+                top += answerRepeater.y + first.y
+                h = first.height
+            }
+            return top + (h - height) / 2
         }
     }
 }
