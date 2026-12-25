@@ -91,6 +91,10 @@ ATTACH_FOLDER_ICON = next((p for p in (
     HERE / "icons" / "attach-folder.svg",
     HERE.parent / "data" / "icons" / "attach-folder.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "attach-folder.svg")
+GENERATE_IMAGE_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-generate-image.svg",
+    HERE.parent / "data" / "icons" / "menu-generate-image.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-generate-image.svg")
 PROJECT_BOT_ICON = next((p for p in (
     HERE / "icons" / "project-bot.svg",
     HERE.parent / "data" / "icons" / "project-bot.svg",
@@ -372,6 +376,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("sendStopIconPath", QUrl.fromLocalFile(str(SEND_STOP_ICON)))
     ctx.setContextProperty("attachFileIconPath", QUrl.fromLocalFile(str(ATTACH_FILE_ICON)))
     ctx.setContextProperty("attachFolderIconPath", QUrl.fromLocalFile(str(ATTACH_FOLDER_ICON)))
+    ctx.setContextProperty("generateImageMenuIconPath", QUrl.fromLocalFile(str(GENERATE_IMAGE_MENU_ICON)))
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
     ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
     ctx.setContextProperty("enhanceIconPath", QUrl.fromLocalFile(str(ENHANCE_ICON)))

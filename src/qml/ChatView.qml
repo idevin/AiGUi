@@ -307,11 +307,11 @@ Item {
                             padding: 0
                             hoverEnabled: true
                             display: QQC2.AbstractButton.IconOnly
-                            text: qsTr("Attach…")
-                            Accessible.name: qsTr("Attach…")
+                            text: qsTr("More actions…")
+                            Accessible.name: qsTr("More actions…")
                             QQC2.ToolTip.visible: hovered && !attachMenu.visible
                             QQC2.ToolTip.delay: 400
-                            QQC2.ToolTip.text: qsTr("Attach…")
+                            QQC2.ToolTip.text: qsTr("More actions…")
                             onClicked: attachMenu.visible ? attachMenu.close() : attachMenu.open()
                             background: Rectangle {
                                 radius: width / 2
@@ -423,6 +423,22 @@ Item {
                                         iconSource: (typeof attachFolderIconPath !== "undefined") ? attachFolderIconPath : ""
                                         onClicked: { attachMenu.close(); folderDialog.open() }
                                     }
+                                    AttachMenuItem {
+                                        objectName: "generateImageItem"
+                                        text: qsTr("Generate image")
+                                        iconSource: (typeof generateImageMenuIconPath !== "undefined") ? generateImageMenuIconPath : ""
+                                        enabled: !backend.busy && input.text.trim().length > 0
+                                        opacity: enabled ? 1 : 0.45
+                                        onClicked: {
+                                            attachMenu.close()
+                                            const t = input.text.trim()
+                                            if (t.length === 0 || backend.busy)
+                                                return
+                                            view.stick = true
+                                            backend.generateImage(t)
+                                            input.text = ""
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -504,25 +520,6 @@ Item {
                                 }
                                 enhanceStatus.note = ""
                                 input.forceActiveFocus()
-                            }
-                        }
-                        QQC2.ToolButton {
-                            objectName: "imageButton"
-                            Layout.alignment: Qt.AlignVCenter
-                            icon.name: "folder-image"
-                            display: QQC2.AbstractButton.IconOnly
-                            text: qsTr("Generate image")
-                            enabled: !backend.busy && input.text.trim().length > 0
-                            QQC2.ToolTip.visible: hovered
-                            QQC2.ToolTip.text: backend.comfyOnline ? qsTr("Generate an image from this prompt")
-                                                                    : qsTr("ComfyUI is offline — start the comfyui service")
-                            onClicked: {
-                                const t = input.text.trim()
-                                if (t.length === 0 || backend.busy)
-                                    return
-                                view.stick = true
-                                backend.generateImage(t)
-                                input.text = ""
                             }
                         }
                         Item { Layout.fillWidth: true }
