@@ -294,5 +294,319 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue((self.dir / "checkpoints" / "m.safetensors.part").exists())
 
 
+# Required inputs of every node used by the music workflows, from ComfyUI 0.46.0 /object_info.
+COMFY_046_INPUTS = {
+ "CLIPLoader": {
+  "required": [
+   "clip_name",
+   "type"
+  ],
+  "known": [
+   "clip_name",
+   "device",
+   "type"
+  ]
+ },
+ "CLIPTextEncode": {
+  "required": [
+   "clip",
+   "text"
+  ],
+  "known": [
+   "clip",
+   "text"
+  ]
+ },
+ "CheckpointLoaderSimple": {
+  "required": [
+   "ckpt_name"
+  ],
+  "known": [
+   "ckpt_name"
+  ]
+ },
+ "ConditioningStableAudio": {
+  "required": [
+   "negative",
+   "positive",
+   "seconds_start",
+   "seconds_total"
+  ],
+  "known": [
+   "negative",
+   "positive",
+   "seconds_start",
+   "seconds_total"
+  ]
+ },
+ "ConditioningZeroOut": {
+  "required": [
+   "conditioning"
+  ],
+  "known": [
+   "conditioning"
+  ]
+ },
+ "EmptyAceStep1.5LatentAudio": {
+  "required": [
+   "batch_size",
+   "seconds"
+  ],
+  "known": [
+   "batch_size",
+   "seconds"
+  ]
+ },
+ "EmptyAceStepLatentAudio": {
+  "required": [
+   "batch_size",
+   "seconds"
+  ],
+  "known": [
+   "batch_size",
+   "seconds"
+  ]
+ },
+ "EmptyLatentAudio": {
+  "required": [
+   "batch_size",
+   "seconds"
+  ],
+  "known": [
+   "batch_size",
+   "seconds"
+  ]
+ },
+ "KSampler": {
+  "required": [
+   "cfg",
+   "denoise",
+   "latent_image",
+   "model",
+   "negative",
+   "positive",
+   "sampler_name",
+   "scheduler",
+   "seed",
+   "steps"
+  ],
+  "known": [
+   "cfg",
+   "denoise",
+   "latent_image",
+   "model",
+   "negative",
+   "positive",
+   "sampler_name",
+   "scheduler",
+   "seed",
+   "steps"
+  ]
+ },
+ "LatentApplyOperationCFG": {
+  "required": [
+   "model",
+   "operation"
+  ],
+  "known": [
+   "end_percent",
+   "model",
+   "operation",
+   "start_percent"
+  ]
+ },
+ "LatentOperationTonemapReinhard": {
+  "required": [
+   "multiplier"
+  ],
+  "known": [
+   "multiplier"
+  ]
+ },
+ "LoadAudio": {
+  "required": [
+   "audio"
+  ],
+  "known": [
+   "audio"
+  ]
+ },
+ "ModelSamplingAuraFlow": {
+  "required": [
+   "model",
+   "shift"
+  ],
+  "known": [
+   "model",
+   "sampling",
+   "shift"
+  ]
+ },
+ "ModelSamplingSD3": {
+  "required": [
+   "model",
+   "shift"
+  ],
+  "known": [
+   "model",
+   "shift"
+  ]
+ },
+ "SaveAudio": {
+  "required": [
+   "audio",
+   "filename_prefix"
+  ],
+  "known": [
+   "audio",
+   "filename_prefix"
+  ]
+ },
+ "SaveAudioMP3": {
+  "required": [
+   "audio",
+   "filename_prefix",
+   "quality"
+  ],
+  "known": [
+   "audio",
+   "filename_prefix",
+   "quality"
+  ]
+ },
+ "TextEncodeAceStepAudio": {
+  "required": [
+   "clip",
+   "lyrics",
+   "lyrics_strength",
+   "tags"
+  ],
+  "known": [
+   "clip",
+   "lyrics",
+   "lyrics_strength",
+   "tags"
+  ]
+ },
+ "TextEncodeAceStepAudio1.5": {
+  "required": [
+   "bpm",
+   "cfg_scale",
+   "clip",
+   "duration",
+   "generate_audio_codes",
+   "keyscale",
+   "language",
+   "lyrics",
+   "min_p",
+   "seed",
+   "tags",
+   "temperature",
+   "timesignature",
+   "top_k",
+   "top_p"
+  ],
+  "known": [
+   "bpm",
+   "cfg_scale",
+   "clip",
+   "duration",
+   "generate_audio_codes",
+   "keyscale",
+   "language",
+   "lyrics",
+   "min_p",
+   "seed",
+   "tags",
+   "temperature",
+   "timesignature",
+   "top_k",
+   "top_p"
+  ]
+ },
+ "UNETLoader": {
+  "required": [
+   "unet_name",
+   "weight_dtype"
+  ],
+  "known": [
+   "unet_name",
+   "weight_dtype"
+  ]
+ },
+ "VAEDecodeAudio": {
+  "required": [
+   "samples",
+   "vae"
+  ],
+  "known": [
+   "samples",
+   "vae"
+  ]
+ },
+ "VAEEncodeAudio": {
+  "required": [
+   "audio",
+   "vae"
+  ],
+  "known": [
+   "audio",
+   "vae"
+  ]
+ },
+ "VAELoader": {
+  "required": [
+   "vae_name"
+  ],
+  "known": [
+   "vae_name"
+  ]
+ }
+}
+
+
+class ComfyValidationTests(unittest.TestCase):
+    """Every node of every music workflow must carry all inputs ComfyUI 0.46.0 requires."""
+
+    def check(self, wf):
+        for nid, node in wf.items():
+            ct = node["class_type"]
+            self.assertIn(ct, COMFY_046_INPUTS, ct)
+            spec = COMFY_046_INPUTS[ct]
+            missing = [k for k in spec["required"] if k not in node["inputs"]]
+            self.assertEqual(missing, [], f"node {nid} {ct}: required_input_missing {missing}")
+            unknown = [k for k in node["inputs"] if k not in spec["known"]]
+            self.assertEqual(unknown, [], f"node {nid} {ct}: unknown inputs {unknown}")
+            for k, v in node["inputs"].items():
+                if isinstance(v, list) and len(v) == 2:
+                    self.assertIn(v[0], wf, f"node {nid} {ct}.{k} links to missing node")
+
+    def workflows(self):
+        out = []
+        for model in sorted(mg.MODELS):
+            for fmt in ("mp3", "wav"):
+                out.append((f"{model} t2m {fmt}", mg.build_workflow(model, "gabber", "la la", 30, 7, fmt)))
+                out.append((f"{model} remix {fmt}",
+                            mg.build_workflow(model, "gabber", "", 30, 7, fmt, "in.wav", 0.55)))
+        return out
+
+    def test_all_workflows_have_required_inputs(self):
+        for label, wf in self.workflows():
+            with self.subTest(label):
+                self.check(wf)
+
+    def test_ace15_encoder_sampling_inputs(self):
+        for audio in ("", "in.wav"):
+            wf = mg.build_workflow("ace15", "gabber", "", 30, 7, "mp3", audio, 0.55)
+            enc = next(n for n in wf.values() if n["class_type"] == "TextEncodeAceStepAudio1.5")["inputs"]
+            self.assertEqual(enc["cfg_scale"], 2.0)
+            self.assertEqual(enc["temperature"], 0.85)
+            self.assertEqual(enc["top_p"], 0.9)
+            self.assertEqual(enc["top_k"], 0)
+            self.assertEqual(enc["min_p"], 0.0)
+            self.assertEqual(enc["generate_audio_codes"], not audio)
+            self.assertIn(enc["language"], ("en",))
+
+
 if __name__ == "__main__":
     unittest.main()

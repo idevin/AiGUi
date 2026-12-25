@@ -383,7 +383,9 @@ def ace15_workflow(tags, lyrics, seconds, seed, fmt="mp3", audio_name="", denois
               "inputs": {"clip": ["2", 0], "tags": tags, "lyrics": lyrics or "", "seed": int(seed),
                          "bpm": int(bpm), "duration": float(seconds), "timesignature": "4",
                          "language": language or "en", "keyscale": "C major",
-                         "generate_audio_codes": not audio_name}},
+                         "generate_audio_codes": not audio_name,
+                         # Required by ComfyUI 0.46.0 (TextEncodeAceStepAudio1.5); node defaults.
+                         "cfg_scale": 2.0, "temperature": 0.85, "top_p": 0.9, "top_k": 0, "min_p": 0.0}},
         "6": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["5", 0]}},
     }
     if audio_name:
