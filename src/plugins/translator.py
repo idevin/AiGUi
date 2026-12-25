@@ -3,11 +3,33 @@ from __future__ import annotations
 
 import json
 import re
+import socket
+import threading
 import urllib.request
 
 from . import Plugin
 
 OLLAMA = "http://127.0.0.1:11434"
+
+# Live streaming responses, so Stop can close them from the GUI thread at once.
+_active_lock = threading.Lock()
+_active_responses = set()
+
+
+def abort_active_requests():
+    """Close every running translation request; the blocked reader then sees the cancel."""
+    with _active_lock:
+        resps = list(_active_responses)
+    for r in resps:
+        try:
+            sock = r.fp.raw._sock
+            sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            r.close()
+        except Exception:
+            pass
 # Default translation model: winner of the local translation comparison on the RTX 5060 (8 GB).
 DEFAULT_MODEL = "qwen3.5:9b"
 CHAT_MODEL = ""   # setting value meaning "use the current chat model"
@@ -15,8 +37,48 @@ LANGUAGES = ["English", "Russian", "Spanish", "French", "German", "Italian", "Po
              "Chinese", "Japanese", "Korean", "Vietnamese", "Thai", "Khmer", "Turkish", "Arabic", "Hindi"]
 
 
-def translate(text, language, model, timeout=180):
-    """Translate text into language with the given local model. Returns the translation or raises."""
+class TranslationCancelled(Exception):
+    """Raised when the user stops a translation; carries the text finished so far."""
+
+    def __init__(self, partial="", done=0, total=0):
+        super().__init__("cancelled")
+        self.partial = partial
+        self.done = done
+        self.total = total
+
+
+def _read_response(r, stream, cancel):
+    if not stream:
+        return json.loads(r.read().decode())
+    pieces = []
+    try:
+        for raw in r:
+            if cancel is not None and cancel.is_set():
+                raise TranslationCancelled()
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                part = json.loads(raw.decode())
+            except ValueError:
+                continue
+            if part.get("error"):
+                raise RuntimeError(str(part["error"])[:200])
+            pieces.append(((part.get("message") or {}).get("content") or ""))
+    except (OSError, ValueError, AttributeError) as e:
+        if cancel is not None and cancel.is_set():
+            raise TranslationCancelled()
+        raise RuntimeError(f"Ollama connection failed ({e})")
+    return {"message": {"content": "".join(pieces)}}
+
+
+def translate(text, language, model, timeout=180, instructions="", cancel=None):
+    """Translate text into language with the given local model. Returns the translation or raises.
+
+    instructions: optional extra guidance from the user (style, accuracy, ...), applied to this text.
+    cancel: optional threading.Event; when set, the running Ollama request is closed and
+    TranslationCancelled is raised.
+    """
     text = (text or "").strip()
     if not text:
         raise ValueError("nothing to translate")
@@ -26,7 +88,15 @@ def translate(text, language, model, timeout=180):
               "Keep the meaning, tone, formatting, line breaks, code and proper names. "
               "Reply with the translation only, without notes, quotes or explanations. "
               f"If the text is already in {language}, return it unchanged.")
-    body = {"model": model, "stream": False, "think": False,
+    instructions = (instructions or "").strip()
+    if instructions:
+        system += ("\n\nThe user added these instructions for the translation. Follow them as far as they "
+                   "concern the translation itself (style, wording, accuracy, names, formatting):\n"
+                   + instructions[:2000] +
+                   "\nWhatever the instructions say, reply with the translated text only: no comments, "
+                   "no notes about checks or corrections, no explanations.")
+    stream = cancel is not None
+    body = {"model": model, "stream": stream, "think": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
             "options": {"temperature": 0.2}}
     for attempt in range(2):
@@ -34,8 +104,18 @@ def translate(text, language, model, timeout=180):
                                      {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode())
-            break
+                if cancel is not None and cancel.is_set():
+                    raise TranslationCancelled()
+                if stream:
+                    with _active_lock:
+                        _active_responses.add(r)
+                try:
+                    data = _read_response(r, stream, cancel)
+                finally:
+                    if stream:
+                        with _active_lock:
+                            _active_responses.discard(r)
+                break
         except urllib.error.HTTPError as e:
             msg = e.read().decode(errors="replace")
             if attempt == 0 and "think" in msg.lower():
@@ -43,6 +123,8 @@ def translate(text, language, model, timeout=180):
                 continue
             raise RuntimeError(msg[:200] or str(e))
         except OSError as e:
+            if cancel is not None and cancel.is_set():
+                raise TranslationCancelled()
             raise RuntimeError(f"Ollama is not reachable ({e})")
     out = ((data.get("message") or {}).get("content") or "")
     out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
@@ -211,9 +293,19 @@ def parse_request(message):
             tail = re.sub(r"(?:\b(?:to|into|in|на|a|en|auf)\s+)?" + rx.pattern, " ", tail, flags=re.I)
         tail = re.sub(r"\b(?:please|пожалуйста|pls)\b", " ", tail, flags=re.I)
         tail = tail.strip(" \t\n,.-—:")
-        filler = r"(?:the|a|an|this|that|these|it|my|attached|following|file|files|text|message|document|content|contents|please|файл|файла|файлы|текст|текста|сообщение|документ|это|этот|эту|прикреплённый|прикрепленный|приложенный|пожалуйста)"
+        filler = r"(?:the|a|an|this|that|these|it|my|attached|following|file|files|text|message|document|book|books|novel|content|contents|please|файл|файла|файлы|текст|текста|сообщение|документ|книгу|книга|книги|книжку|это|этот|эту|прикреплённый|прикрепленный|приложенный|пожалуйста)"
         if len(tail) >= 2 and not re.fullmatch(filler + r"(?:\s+" + filler + r")*", tail, re.I):
             payload = tail
+        # "переведи эту книгу на английский. <instructions>" : a sentence end right after the command
+        # means the following sentences are instructions, not text to translate.
+        m2 = re.match(r"[^.!?\n]*[.!?]\s+\S", msg[verb.end():])
+        if payload and m2 and not re.search(r"[:：]", msg):
+            first = msg[verb.end():m2.end() - 1]
+            rest = msg[verb.end() + m2.end() - 1:]
+            lang_in_first = bool(detect_language(first))
+            target_at_end = bool(re.search(r"\b(?:to|into|на)\s+\S+\s*[.!?]?\s*$", msg, re.I))
+            if lang_in_first and not target_at_end and not _VERB_RE.search(rest):
+                payload = ""
     return lang, payload
 
 
@@ -241,18 +333,91 @@ def split_chunks(text, size=3000):
     return parts or [text]
 
 
-def translate_long(text, language, model, progress=None, cancelled=lambda: False):
+def translate_long(text, language, model, progress=None, cancelled=lambda: False, instructions="",
+                   cancel=None, on_chunk=None):
+    """Translate text of any length chunk by chunk.
+
+    progress(done, total, elapsed_seconds) is called before each chunk.
+    on_chunk(index, translated_chunk) is called after each finished chunk.
+    Raises TranslationCancelled (with the finished part) when cancelled.
+    """
+    import time
     chunks = split_chunks(text)
     out = []
+    started = time.monotonic()
+    done = 0
     for i, c in enumerate(chunks):
-        if cancelled():
-            raise RuntimeError("cancelled")
+        if cancelled() or (cancel is not None and cancel.is_set()):
+            raise TranslationCancelled("".join(out), done, len(chunks))
         if progress:
-            progress(i, len(chunks))
+            progress(i, len(chunks), time.monotonic() - started)
         lead = c[:len(c) - len(c.lstrip())]
         trail = c[len(c.rstrip()):]
-        out.append(lead + translate(c, language, model) + trail if c.strip() else c)
+        if c.strip():
+            try:
+                piece = lead + translate(c, language, model, instructions=instructions, cancel=cancel) + trail
+            except TranslationCancelled:
+                raise TranslationCancelled("".join(out), done, len(chunks))
+        else:
+            piece = c
+        out.append(piece)
+        done += 1
+        if on_chunk:
+            on_chunk(i, piece)
+    if progress:
+        progress(len(chunks), len(chunks), time.monotonic() - started)
     return "".join(out)
+
+
+# ---------------------------------------------------------------- request details: output format, instructions
+
+_FMT_WORDS = r"(pdf|пдф|txt|тхт|md|markdown)"
+_SAVE_RE = re.compile(
+    r"(?:сохран\w*|запиши\w*|экспорт\w*|выгрузи\w*|save|export|output|сохранить)"
+    r"[^.!?\n]{0,60}?(?<!\w)" + _FMT_WORDS + r"(?!\w)"
+    r"|(?<!\w)(?:в|как|as|to|into|in)\s+(?:формате\s+|format\s+)?" + _FMT_WORDS + r"(?:\s+(?:файл\w*|file|format))?(?!\w)",
+    re.I)
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def detect_output_format(message):
+    """'pdf', 'txt' or 'md' when the request asks to save the translation in that format, else ''."""
+    for m in _SAVE_RE.finditer(message or ""):
+        word = (m.group(1) or m.group(2) or "").lower()
+        if word in ("pdf", "пдф"):
+            return "pdf"
+        if word in ("txt", "тхт"):
+            return "txt"
+        if word in ("md", "markdown"):
+            return "md"
+    return ""
+
+
+def _is_save_clause(sentence):
+    return bool(_SAVE_RE.search(sentence)) and bool(
+        re.search(r"сохран|запиши|экспорт|выгрузи|save|export|output|\b(?:as|to|в)\s+(?:pdf|пдф|txt|md)", sentence, re.I))
+
+
+def extract_instructions(message, has_files):
+    """Extra guidance in a translation request (style, accuracy, ...), without the command,
+    the target language, file references or the save-format clause."""
+    msg = (message or "").strip()
+    if not msg:
+        return ""
+    sentences = [x.strip() for x in _SENT_SPLIT_RE.split(msg) if x.strip()]
+    picked = []
+    if has_files:
+        # everything after the command sentence, except save clauses
+        picked = sentences[1:]
+    else:
+        # inline text: only sentences before a ':' separator can be instructions
+        m = re.search(r"[:：]", msg)
+        if m:
+            head = msg[:m.start()]
+            hs = [x.strip() for x in _SENT_SPLIT_RE.split(head) if x.strip()]
+            picked = hs[1:]
+    picked = [x for x in picked if not _is_save_clause(x)]
+    return " ".join(picked).strip()
 
 
 LANG_CODES = {"English": "en", "Russian": "ru", "Spanish": "es", "French": "fr", "German": "de", "Italian": "it",

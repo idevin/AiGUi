@@ -399,7 +399,7 @@ Item {
                             id: sendBtn
                             objectName: "sendButton"
                             Layout.alignment: Qt.AlignVCenter
-                            readonly property bool showSend: !backend.busy || input.text.trim().length > 0
+                            readonly property bool showSend: !backend.busy
                             text: showSend ? qsTr("Send") : qsTr("Stop")
                             iconSource: showSend
                                 ? ((typeof sendArrowIconPath !== "undefined") ? sendArrowIconPath : "")
@@ -411,7 +411,7 @@ Item {
                             enabled: backend.busy || (input.text.trim().length > 0 && backend.status === "online")
                             opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
                             Behavior on opacity { NumberAnimation { duration: 160 } }
-                            onClicked: (backend.busy && input.text.trim().length === 0) ? backend.stop() : view.sendInput()
+                            onClicked: backend.busy ? backend.stop() : view.sendInput()
                         }
                     }
                 }

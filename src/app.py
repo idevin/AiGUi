@@ -23,6 +23,7 @@ import dsp_executor as dsp  # noqa: E402
 import image_gen as ig  # noqa: E402
 import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
+import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
@@ -431,6 +432,14 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff",
 TEXT_NAMES = {"makefile", "dockerfile", "cmakelists.txt", "readme", "license", "gemfile", "rakefile"}
 
 
+def _book_stem(path):
+    """File name without its document extension ('book.fb2.zip' -> 'book')."""
+    path = Path(path)
+    if path.name.lower().endswith(".fb2.zip"):
+        return path.name[:-len(".fb2.zip")]
+    return path.stem
+
+
 def _local_path(url):
     if url is None:
         return ""
@@ -688,6 +697,7 @@ class Backend(QObject):
     pluginOpenRequested = Signal(str, str)
     imageFinished = Signal(str, str)  # (uid, error)
     translationDone = Signal(str, bool, str, str)  # uid, ok, text, note
+    translationProgress = Signal(str, str)  # uid, progress line
     projectIndexChanged = Signal()
     infoChanged = Signal()
     infoPanelOpenChanged = Signal()
@@ -721,6 +731,7 @@ class Backend(QObject):
         self.statusChanged.connect(self.pluginsChanged)
         self.worker = Worker(self)
         self.translationDone.connect(self._on_translation_done)
+        self.translationProgress.connect(self._on_translation_progress)
         self._translate_cancel = None
         self.worker.progress.connect(self._on_progress)
         self.worker.analysisDone.connect(self._on_analysis_done)
@@ -805,6 +816,14 @@ class Backend(QObject):
 
     def _get_busy(self): return self._busy
     busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_stop_anchor(self):
+        """Row of the latest user message (text or attachment): the small Stop button sits under it while busy."""
+        for i in range(len(self.msgs.items) - 1, -1, -1):
+            if self.msgs.items[i].get("msgRole") == "user":
+                return i
+        return -1
+    stopAnchor = Property(int, _get_stop_anchor, notify=busyChanged)
 
     def _get_waiting(self): return self._waiting
     waiting = Property(bool, _get_waiting, notify=waitingChanged)
@@ -2055,9 +2074,10 @@ class Backend(QObject):
 
     @Slot()
     def stop(self):
-
+        """Stop whatever is running in this chat: chat generation, tools, translation, image generation."""
         if self._translate_cancel is not None:
             self._translate_cancel.set()
+            plug_translator.abort_active_requests()
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
@@ -2395,6 +2415,9 @@ class Backend(QObject):
         lang, payload = req
         files = self._turn_files()
         jobs = []
+        if files and payload and not re.search(r"[:：\"\u201c\u00ab]", text):
+            # with a file attached, leftover words such as "and save as pdf" are not text to translate
+            payload = ""
         if payload:
             jobs.append({"kind": "text", "text": payload})
         for f in files:
@@ -2404,10 +2427,12 @@ class Backend(QObject):
             if not prev:
                 return False
             jobs.append({"kind": "text", "text": prev})
-        self._start_translation(jobs, lang)
+        instructions = plug_translator.extract_instructions(text, bool(files))
+        out_format = plug_translator.detect_output_format(text)
+        self._start_translation(jobs, lang, instructions=instructions, out_format=out_format)
         return True
 
-    def _start_translation(self, jobs, lang):
+    def _start_translation(self, jobs, lang, instructions="", out_format=""):
         tr = self._plugins.get("translator")
         lang = lang or tr.get("target") or "English"
         model = tr.translation_model() if hasattr(tr, "translation_model") else self._current_model
@@ -2420,53 +2445,149 @@ class Backend(QObject):
         cancel = threading.Event()
         self._translate_cancel = cancel
 
+        def fmt_time(sec):
+            sec = int(max(0, sec))
+            if sec < 60:
+                return f"{sec} s"
+            if sec < 3600:
+                return f"{sec // 60} min"
+            return f"{sec // 3600} h {sec % 3600 // 60} min"
+
+        def progress_line(done, total, elapsed, label=""):
+            if total <= 1:
+                return ""
+            pct = int(done * 100 / total)
+            line = f"Translating part {min(done + 1, total)}/{total} ({pct}%)"
+            if done >= 1 and done < total:
+                line += f" · ~{fmt_time(elapsed / done * (total - done))} left"
+            elif elapsed >= 1:
+                line += f" · {fmt_time(elapsed)} elapsed"
+            return (f"{label}: " if label else "") + line + "…"
+
         def job():
             outputs, notes = [], []
             try:
                 for j in jobs:
                     if cancel.is_set():
-                        raise RuntimeError("cancelled")
+                        raise plug_translator.TranslationCancelled()
                     if j["kind"] == "text":
-                        outputs.append(plug_translator.translate_long(
-                            j["text"], lang, model, cancelled=cancel.is_set))
+                        def prog_text(done, total, elapsed):
+                            line = progress_line(done, total, elapsed)
+                            if line:
+                                self.translationProgress.emit(uid, line)
+                        try:
+                            outputs.append(plug_translator.translate_long(
+                                j["text"], lang, model, progress=prog_text, cancelled=cancel.is_set,
+                                instructions=instructions, cancel=cancel))
+                        except plug_translator.TranslationCancelled as c:
+                            if c.partial.strip():
+                                outputs.append(c.partial.strip())
+                                outputs.append(f"Translation stopped after {c.done} of {c.total} parts.")
+                                self.translationDone.emit(uid, True, "\n\n".join(outputs),
+                                                          "\n".join(notes) + f"\x00{lang}\x00{model}")
+                                return
+                            raise RuntimeError("cancelled")
                         continue
                     card = j["card"]
                     src = Path(card.get("path") or "")
+                    name = card.get("file") or src.name
                     try:
                         content = doc_reader.extract_text(src)
                     except doc_reader.DocReadError as e:
-                        outputs.append(f"**{card.get('file') or src.name}**: {e}")
+                        outputs.append(f"**{name}**: {e}")
                         notes.append(f"{src.name}: {e}")
                         continue
                     except OSError as e:
                         raise RuntimeError(f"could not read {src.name}: {e}")
                     if not content.strip():
-                        outputs.append(f"**{card.get('file') or src.name}**: the file contains no text.")
+                        outputs.append(f"**{name}**: the file contains no text.")
                         continue
-                    limit = 120_000
-                    cut = len(content) > limit
-                    content = content[:limit]
-                    translated = plug_translator.translate_long(content, lang, model, cancelled=cancel.is_set)
                     code = plug_translator.LANG_CODES.get(lang, lang.lower()[:2])
-                    dest = doc_reader.translated_path(src, code)
-                    saved = ""
+
+                    def prog_file(done, total, elapsed, label=name):
+                        line = progress_line(done, total, elapsed, label if len(jobs) > 1 else "")
+                        if line:
+                            self.translationProgress.emit(uid, line)
+
+                    stopped = None
                     try:
-                        dest.write_text(translated, encoding="utf-8")
-                        saved = str(dest)
-                    except OSError:
-                        pass
-                    head = f"**{card.get('file') or src.name}** → {lang}"
-                    outputs.append((head + "\n\n" if len(jobs) > 1 or jobs[0]["kind"] == "text" else "") + translated.strip())
+                        translated = plug_translator.translate_long(
+                            content, lang, model, progress=prog_file, cancelled=cancel.is_set,
+                            instructions=instructions, cancel=cancel)
+                    except plug_translator.TranslationCancelled as c:
+                        stopped = c
+                        translated = c.partial
+                    n_parts = len(plug_translator.split_chunks(content))
+                    saved = ""
+                    save_error = ""
+                    if translated.strip():
+                        if out_format == "pdf":
+                            dest = src.with_name(f"{_book_stem(src)}.{code}{'.partial' if stopped else ''}.pdf")
+                            try:
+                                pdf_export.write_pdf(translated, dest, title=_book_stem(src),
+                                                     subtitle=f"{lang} translation" + (" (partial)" if stopped else ""))
+                                saved = str(dest)
+                            except pdf_export.PdfExportError as e:
+                                save_error = str(e)
+                        if not saved:
+                            dest = doc_reader.translated_path(src, code)
+                            if out_format == "md":
+                                dest = dest.with_suffix(".md")
+                            elif out_format == "txt":
+                                dest = dest.with_suffix(".txt")
+                            if stopped:
+                                dest = dest.with_name(f"{dest.stem}.partial{dest.suffix}")
+                            try:
+                                dest.write_text(translated, encoding="utf-8")
+                                saved = str(dest)
+                            except OSError as e:
+                                save_error = save_error or str(e)
+                    head = f"**{name}** → {lang}"
+                    if stopped:
+                        summary = [head, "",
+                                   f"Translation stopped after {stopped.done} of {stopped.total} parts."]
+                        if saved:
+                            summary.append(f"Partial translation saved: {saved}")
+                        outputs.append("\n".join(summary))
+                        if saved:
+                            notes.append(f"Partial translation saved: {saved}")
+                        self.translationDone.emit(uid, True, "\n\n".join(outputs),
+                                                  "\n".join(notes) + f"\x00{lang}\x00{model}")
+                        return
+                    if len(translated) > 20_000:
+                        excerpt = translated.strip()[:600].rstrip()
+                        if len(translated.strip()) > 600:
+                            excerpt += "…"
+                        block = [head, "",
+                                 f"Translated {n_parts} of {n_parts} parts, {len(translated):,} characters.".replace(",", " ")]
+                        if saved:
+                            block.append(f"Saved: {saved}")
+                        block += ["", "Beginning:", "", excerpt]
+                        outputs.append("\n".join(block))
+                    else:
+                        outputs.append((head + "\n\n" if len(jobs) > 1 or jobs[0]["kind"] == "text" else "")
+                                       + translated.strip())
+                        if saved:
+                            outputs[-1] += f"\n\nSaved: {saved}"
                     if saved:
                         notes.append(f"Saved: {saved}")
-                        outputs[-1] += f"\n\nSaved: {saved}"
-                    if cut:
-                        notes.append(f"{src.name}: only the first {limit // 1000}k characters were translated.")
+                    if save_error and saved:
+                        notes.append(f"PDF export failed ({save_error}); saved as text instead.")
+                        outputs[-1] += f"\n\nPDF export failed ({save_error}); saved as text instead."
+                    elif save_error:
+                        outputs[-1] += f"\n\nCould not save the translation: {save_error}"
                 self.translationDone.emit(uid, True, "\n\n".join(outputs), "\n".join(notes) + f"\x00{lang}\x00{model}")
             except Exception as e:
                 msg = str(e) or e.__class__.__name__
                 self.translationDone.emit(uid, False, "", msg + f"\x00{lang}\x00{model}")
         threading.Thread(target=job, daemon=True, name=f"translate-{uid}").start()
+
+    @Slot(str, str)
+    def _on_translation_progress(self, uid, line):
+        idx = next((i for i, m in enumerate(self.msgs.items) if m.get("uid") == uid), -1)
+        if idx < 0 or not self.msgs.items[idx].get("streaming"):
+            return
+        self.msgs.update_uid(uid, msgText=line, segments=split_segments(line))
 
     @Slot(str, bool, str, str)
     def _on_translation_done(self, uid, ok, text, meta):

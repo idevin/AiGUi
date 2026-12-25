@@ -32,7 +32,24 @@ Item {
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
-    implicitHeight: body.implicitHeight
+    readonly property bool showStopButton: backend.busy && msg.isUser && msg.index === backend.stopAnchor
+    implicitHeight: body.implicitHeight + (showStopButton ? stopUnder.implicitHeight + Kirigami.Units.smallSpacing : 0)
+
+    // Small Stop button under the latest user message while this chat is generating or translating.
+    // Sized like the bouncing thinking dots row.
+    AnimeIconButton {
+        id: stopUnder
+        objectName: "stopUnderMessage"
+        visible: msg.showStopButton
+        anchors.top: body.bottom
+        anchors.topMargin: Kirigami.Units.smallSpacing
+        anchors.right: body.right
+        buttonSize: Math.round(Kirigami.Units.gridUnit * 1.2)
+        glyphScale: 0.62
+        iconSource: (typeof sendStopIconPath !== "undefined") ? sendStopIconPath : ""
+        text: qsTr("Stop")
+        onClicked: backend.stop()
+    }
 
     // appearance: fade + slide
     opacity: isNew ? 0 : 1
