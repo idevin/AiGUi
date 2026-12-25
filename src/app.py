@@ -923,10 +923,12 @@ class Backend(QObject):
         self._edit_enhancing = False
         self._edit_enhance_token = 0
         self._edit_enhance_cancel = None
-        self._enhance_cancel = None
+        # Composer drafts and prompt enhancement are kept per chat id ("" = unsaved new chat).
+        self._composer_drafts = {}  # chat id -> composer text
+        self._enhance_jobs = {}  # chat id -> {"token", "cancel", "draft"}
         self._enhance_token = 0
-        self._enhancing = False
-        self._revert = pe.RevertState()
+        self._enhance_notes = {}  # chat id -> last enhancement error shown in that chat
+        self._reverts = {}  # chat id -> pe.RevertState
         self._video_downloader = vg.Downloader(on_change=lambda snap: self.worker.videoDownload.emit(snap))
         self._image_model = "flux-schnell"
         self._image_size = "1024"
@@ -1816,9 +1818,8 @@ class Backend(QObject):
             return
         if self._edit_enhance_cancel is not None:
             self._edit_enhance_cancel.set()
-        # abort_active() closes every enhancer request, so only use it when the composer enhancer is idle.
-        if not self._enhancing:
-            pe.abort_active()
+        # Close only the inline editor's request; composer enhancements in any chat keep running.
+        pe.abort_active(self._edit_enhance_cancel)
         self._edit_enhance_token += 1
         self._edit_enhancing = False
         self._edit_enhance_cancel = None
@@ -2207,6 +2208,7 @@ class Backend(QObject):
         if not self._chat:
             self._chat = {"id": time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6],
                           "title": "", "created": time.time(), "messages": []}
+            self._adopt_new_chat_composer_state(self._chat["id"])
             self.currentChatIdChanged.emit()
         self._ensure_chat()
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
@@ -2222,6 +2224,7 @@ class Backend(QObject):
         if not self._chat:
             self._chat = {"id": time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6],
                           "title": "", "created": time.time(), "messages": []}
+            self._adopt_new_chat_composer_state(self._chat["id"])
             self.currentChatIdChanged.emit()
 
     def _history(self):
@@ -3010,7 +3013,7 @@ class Backend(QObject):
     @Slot()
     def stop(self):
         """Stop whatever is running in the displayed chat only: chat generation, tools, translation, image generation."""
-        if getattr(self, "_enhancing", False):
+        if self._visible_cid() in self._enhance_jobs:
             self.cancelEnhance()
         self._stop_current()
         if not self._tasks_closing:
@@ -3239,6 +3242,7 @@ class Backend(QObject):
         self.busyChanged.emit()
         self.waitingChanged.emit()
         self._emit_busy_chats()
+        self._composer_chat_changed()
         self._sync_project_watcher()
 
     @Slot(str)
@@ -3278,6 +3282,7 @@ class Backend(QObject):
         self.busyChanged.emit()
         self.waitingChanged.emit()
         self._emit_busy_chats()
+        self._composer_chat_changed()
         proj = _chat_project(c)
         if proj.get("path"):
             self._chat["project"] = proj
@@ -3303,6 +3308,7 @@ class Backend(QObject):
         self.waitingChanged.emit()
         self.planRunningChanged.emit()
         self._emit_busy_chats()
+        self._composer_chat_changed()
         self._kick_render_timer()
         if self._reply is not None:
             self._render()
@@ -3347,6 +3353,7 @@ class Backend(QObject):
     def deleteChat(self, cid):
         # Stop only this chat's task, and never let a late result write the file back.
         self._deleted_ids.add(cid)
+        self._drop_composer_state(cid)
         self._task_drop_chat(cid)
         if self._chat and self._chat["id"] == cid:
             self._stop_current()
@@ -4105,29 +4112,70 @@ class Backend(QObject):
             return False
 
 
-    # ---------- composer: enhance prompt ----------
+    # ---------- composer: per-chat drafts and prompt enhancement ----------
     enhanceChanged = Signal()
     enhanceFinished = Signal(bool, str, str)  # ok, text, error (text empty when cancelled)
+    composerDraftChanged = Signal()  # the visible chat changed: reload the composer from composerDraft
+
+    def _revert_for(self, cid):
+        rv = self._reverts.get(cid)
+        if rv is None:
+            rv = self._reverts[cid] = pe.RevertState()
+        return rv
 
     def _get_enhancing(self):
-        return bool(self._enhancing)
+        """True only while the composer of the visible chat is being enhanced."""
+        return self._visible_cid() in self._enhance_jobs
     enhancing = Property(bool, _get_enhancing, notify=enhanceChanged)
 
     def _get_can_revert(self):
-        return bool(self._revert.available)
+        return bool(self._revert_for(self._visible_cid()).available)
     canRevertEnhance = Property(bool, _get_can_revert, notify=enhanceChanged)
+
+    def _get_composer_draft(self):
+        return self._composer_drafts.get(self._visible_cid(), "")
+    composerDraft = Property(str, _get_composer_draft, notify=composerDraftChanged)
+
+    def _get_composer_enhance_note(self):
+        return self._enhance_notes.get(self._visible_cid(), "")
+    composerEnhanceNote = Property(str, _get_composer_enhance_note, notify=composerDraftChanged)
+
+    def _adopt_new_chat_composer_state(self, cid):
+        """The unsaved new chat (key "") just got an id: move its draft, revert and note under that id."""
+        if self._route_cid or not cid:
+            return
+        for d in (self._composer_drafts, self._enhance_notes, self._reverts, self._enhance_jobs):
+            if "" in d and cid not in d:
+                d[cid] = d.pop("")
+            else:
+                d.pop("", None)
+
+    def _composer_chat_changed(self):
+        """The visible chat changed: the composer shows the new chat's own draft and enhance state."""
+        self.composerDraftChanged.emit()
+        self.enhanceChanged.emit()
+
+    def _drop_composer_state(self, cid):
+        job = self._enhance_jobs.pop(cid, None)
+        if job is not None:
+            job["cancel"].set()
+            pe.abort_active(job["cancel"])
+        self._composer_drafts.pop(cid, None)
+        self._enhance_notes.pop(cid, None)
+        self._reverts.pop(cid, None)
 
     @Slot(str)
     def enhancePrompt(self, text):
         draft = text or ""
-        if self._enhancing or not draft.strip():
+        cid = self._visible_cid()
+        if cid in self._enhance_jobs or not draft.strip():
             return
         self._enhance_token += 1
         token = self._enhance_token
         cancel = threading.Event()
-        self._enhance_cancel = cancel
-        self._enhancing = True
-        self._enhance_draft = draft
+        self._enhance_jobs[cid] = {"token": token, "cancel": cancel, "draft": draft}
+        self._composer_drafts[cid] = draft
+        self._enhance_notes.pop(cid, None)
         self.enhanceChanged.emit()
         model = self._current_model
         w = self.worker
@@ -4144,24 +4192,33 @@ class Backend(QObject):
 
     @Slot()
     def cancelEnhance(self):
-        if not self._enhancing:
+        """Cancel the enhancement of the visible chat's composer only."""
+        cid = self._visible_cid()
+        job = self._enhance_jobs.pop(cid, None)
+        if job is None:
             return
-        if self._enhance_cancel is not None:
-            self._enhance_cancel.set()
-        pe.abort_active()
-        self._enhance_token += 1
-        self._enhancing = False
-        self._enhance_cancel = None
+        job["cancel"].set()
+        pe.abort_active(job["cancel"])
         self.enhanceChanged.emit()
         self.enhanceFinished.emit(False, "", "")
 
     def _on_enhance_done(self, token, ok, text, err):
-        if token != self._enhance_token or not self._enhancing:
+        cid = next((c for c, j in self._enhance_jobs.items() if j["token"] == token), None)
+        if cid is None:
+            return  # cancelled, or its chat was deleted
+        job = self._enhance_jobs.pop(cid)
+        if cid in self._deleted_ids:
             return
-        self._enhancing = False
-        self._enhance_cancel = None
+        visible = cid == self._visible_cid()
         if ok:
-            self._revert.set(self._enhance_draft, text)
+            # Always keep the result in that chat's own draft; touch the live composer only if it is shown.
+            self._composer_drafts[cid] = text
+            self._revert_for(cid).set(job["draft"], text)
+            self._enhance_notes.pop(cid, None)
+        elif err != "cancelled":
+            self._enhance_notes[cid] = err or "Could not enhance the prompt"
+        if not visible:
+            return
         self.enhanceChanged.emit()
         if err == "cancelled":
             self.enhanceFinished.emit(False, "", "")
@@ -4170,21 +4227,43 @@ class Backend(QObject):
 
     @Slot(str)
     def composerTextChanged(self, text):
-        if self._revert.available:
-            self._revert.text_changed(text or "")
-            if not self._revert.available:
+        cid = self._visible_cid()
+        self._composer_drafts[cid] = text or ""
+        rv = self._revert_for(cid)
+        if rv.available:
+            rv.text_changed(text or "")
+            if not rv.available:
                 self.enhanceChanged.emit()
+
+    @Slot()
+    def composerCleared(self):
+        """The composer was emptied by sending (or generating an image) in the visible chat."""
+        cid = self._visible_cid()
+        self._composer_drafts.pop(cid, None)
+        self._enhance_notes.pop(cid, None)
+
+    @Slot(str)
+    def setComposerEnhanceNote(self, note):
+        cid = self._visible_cid()
+        if note:
+            self._enhance_notes[cid] = note
+        else:
+            self._enhance_notes.pop(cid, None)
 
     @Slot(result=str)
     def revertEnhancedPrompt(self):
-        text = self._revert.revert()
+        cid = self._visible_cid()
+        text = self._revert_for(cid).revert()
+        if text is not None:
+            self._composer_drafts[cid] = text
         self.enhanceChanged.emit()
         return text if text is not None else ""
 
     @Slot()
     def clearEnhanceRevert(self):
-        if self._revert.available:
-            self._revert.clear()
+        rv = self._revert_for(self._visible_cid())
+        if rv.available:
+            rv.clear()
             self.enhanceChanged.emit()
 
     # ---------- plugins (skills) ----------

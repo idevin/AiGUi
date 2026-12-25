@@ -151,9 +151,14 @@ def clean_result(text):
     return text.strip()
 
 
-def abort_active():
+def abort_active(cancel=None):
+    """Close open enhancer responses so a blocked read returns at once.
+
+    With a cancel event, only the request started with that event is closed, so cancelling
+    one chat's enhancement leaves other chats' enhancements running.
+    """
     with _active_lock:
-        rs = list(_active)
+        rs = [resp for resp, c in _active if cancel is None or c is cancel]
     for r in rs:
         try:
             r.close()
@@ -192,7 +197,7 @@ def enhance(draft, model, cancel=None, base=None, timeout=120):
             raise EnhanceError("Ollama is not reachable") from e
     pieces = []
     with _active_lock:
-        _active.append(resp)
+        _active.append((resp, cancel))
     try:
         with resp:
             for raw in resp:
@@ -218,8 +223,8 @@ def enhance(draft, model, cancel=None, base=None, timeout=120):
         raise EnhanceError("Connection to Ollama was lost") from e
     finally:
         with _active_lock:
-            if resp in _active:
-                _active.remove(resp)
+            if (resp, cancel) in _active:
+                _active.remove((resp, cancel))
     if cancel is not None and cancel.is_set():
         raise EnhanceCancelled()
     text = clean_result("".join(pieces))

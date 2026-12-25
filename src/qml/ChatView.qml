@@ -34,6 +34,17 @@ Item {
     property bool applyingEnhanced: false
     Connections {
         target: backend
+        function onComposerDraftChanged() {
+            // Switched chats: show the newly visible chat's own draft and enhance error note.
+            view.applyingEnhanced = true
+            input.text = backend.composerDraft
+            view.applyingEnhanced = false
+            input.cursorPosition = input.length
+            enhanceNoteTimer.stop()
+            enhanceStatus.note = backend.composerEnhanceNote
+            if (enhanceStatus.note.length > 0)
+                enhanceNoteTimer.restart()
+        }
         function onEnhanceFinished(ok, text, error) {
             if (ok && text.length > 0) {
                 view.applyingEnhanced = true
@@ -44,6 +55,7 @@ Item {
                 input.cursorPosition = input.length
             } else if (error.length > 0) {
                 enhanceStatus.note = error
+                backend.setComposerEnhanceNote(error)
                 enhanceNoteTimer.restart()
             }
         }
@@ -61,6 +73,7 @@ Item {
         else
             backend.send(t)
         input.text = ""
+        backend.composerCleared()
     }
     function attachUrls(urls) {
         let n = 0
@@ -463,6 +476,7 @@ Item {
                                             view.stick = true
                                             backend.generateImage(t)
                                             input.text = ""
+                                            backend.composerCleared()
                                         }
                                     }
                                 }
@@ -524,7 +538,10 @@ Item {
                             Timer {
                                 id: enhanceNoteTimer
                                 interval: 5000
-                                onTriggered: enhanceStatus.note = ""
+                                onTriggered: {
+                                    enhanceStatus.note = ""
+                                    backend.setComposerEnhanceNote("")
+                                }
                             }
                         }
                         QQC2.ToolButton {
