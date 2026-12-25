@@ -629,7 +629,8 @@ Item {
         iconSource: (typeof sendStopIconPath !== "undefined") ? sendStopIconPath : ""
         text: qsTr("Stop")
         onClicked: backend.stop()
-        x: body.x + body.width - width
+        // Flush with the right edge of the user message bubble above (msg.width - gridUnit).
+        x: msg.width - Kirigami.Units.gridUnit - width
         y: {
             const col = assistantCol
             let top = col.y
