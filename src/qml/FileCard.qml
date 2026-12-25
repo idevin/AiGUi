@@ -33,6 +33,7 @@ Rectangle {
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 QQC2.Label {
                     text: card.info.file || qsTr("File")
                     font.weight: Font.DemiBold
@@ -50,6 +51,26 @@ Rectangle {
                     opacity: 0.7
                     Layout.fillWidth: true
                 }
+            }
+            QQC2.Label {
+                id: openLink
+                objectName: "fileCardOpen"
+                visible: !!(card.info.path)
+                text: qsTr("Open")
+                font.family: Theme.defaultFont.family; font.pixelSize: Theme.defaultFont.pixelSize
+                font.underline: openHover.hovered
+                color: openHover.hovered ? "#ff8a92" : "#ff6b76"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                HoverHandler { id: openHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    cursorShape: Qt.PointingHandCursor
+                    onTapped: backend.openFile(card.info.path)
+                }
+                QQC2.ToolTip.visible: openHover.hovered
+                QQC2.ToolTip.delay: 500
+                QQC2.ToolTip.text: qsTr("Open with the default application")
             }
         }
 

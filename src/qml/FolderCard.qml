@@ -66,6 +66,26 @@ Rectangle {
                 elide: Text.ElideMiddle
             }
             QQC2.Label {
+                id: folderCardOpen
+                objectName: "folderCardOpen"
+                visible: !!(chip.info && chip.info.path ? chip.info.path : "")
+                text: qsTr("Open")
+                font.family: Theme.defaultFont.family
+                font.pixelSize: Theme.defaultFont.pixelSize
+                font.underline: folderCardOpenHover.hovered
+                color: folderCardOpenHover.hovered ? "#ff8a92" : "#ff6b76"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                HoverHandler { id: folderCardOpenHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: backend.openFile(chip.info && chip.info.path ? chip.info.path : "")
+                }
+                QQC2.ToolTip.visible: folderCardOpenHover.hovered
+                QQC2.ToolTip.delay: 500
+                QQC2.ToolTip.text: qsTr("Open with the default application")
+            }
+            QQC2.Label {
                 text: chip.expanded ? qsTr("Hide") : qsTr("Show")
                 opacity: (typeof hoverArea !== "undefined" && hoverArea && hoverArea.containsMouse) ? 1 : 0.6
                 font: Theme.smallFont
@@ -105,6 +125,16 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: chip.expanded = !chip.expanded
+        onClicked: (mouse) => {
+            // The overlay handles expand/collapse; route clicks on the Open link to open the folder.
+            if (folderCardOpen.visible) {
+                const p = folderCardOpen.mapFromItem(hoverArea, mouse.x, mouse.y)
+                if (p.x >= 0 && p.y >= 0 && p.x <= folderCardOpen.width && p.y <= folderCardOpen.height) {
+                    backend.openFile(chip.info.path)
+                    return
+                }
+            }
+            chip.expanded = !chip.expanded
+        }
     }
 }

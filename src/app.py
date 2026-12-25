@@ -2594,12 +2594,19 @@ class Backend(QObject):
     def copyText(self, text):
         QGuiApplication.clipboard().setText(text)
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def openFile(self, path):
-        if path and os.path.isfile(path):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-        else:
-            self.errorOccurred.emit("File not found")
+        """Open a local file (or folder) with the desktop's default application."""
+        path = str(path or "")
+        if path.startswith("file://"):
+            path = QUrl(path).toLocalFile()
+        if path and os.path.exists(path):
+            ok = bool(QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+            if not ok:
+                self.errorOccurred.emit(f"Could not open {os.path.basename(path)}")
+            return ok
+        self.errorOccurred.emit("File not found")
+        return False
 
     @Slot(str, str)
     def saveFileAs(self, src, dest):

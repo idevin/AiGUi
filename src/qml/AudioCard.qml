@@ -79,6 +79,26 @@ Rectangle {
                     Layout.fillWidth: true
                 }
             }
+            QQC2.Label {
+                id: audioCardOpen
+                objectName: "audioCardOpen"
+                visible: !!(card.info.path)
+                text: qsTr("Open")
+                font.family: Theme.defaultFont.family
+                font.pixelSize: Theme.defaultFont.pixelSize
+                font.underline: audioCardOpenHover.hovered
+                color: audioCardOpenHover.hovered ? "#ff8a92" : "#ff6b76"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                HoverHandler { id: audioCardOpenHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: backend.openFile(card.info.path)
+                }
+                QQC2.ToolTip.visible: audioCardOpenHover.hovered
+                QQC2.ToolTip.delay: 500
+                QQC2.ToolTip.text: qsTr("Open with the default application")
+            }
             QQC2.BusyIndicator { running: card.busy; visible: card.busy; implicitWidth: Kirigami.Units.iconSizes.medium; implicitHeight: implicitWidth }
         }
 
