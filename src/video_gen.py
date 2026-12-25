@@ -960,7 +960,7 @@ def parse_edit(text):
     if m:
         ops.append({"op": "speed", "factor": float(m.group(1).replace(",", ".")) if m.group(1) else 2.0})
     else:
-        m = re.search(r"(?:slow\s*down|slower|замедл\w*)(?:\D{0,12}?(\d+(?:[.,]\d+)?)\s*(?:x|х|раз\w*)?)?", t)
+        m = re.search(r"(?:slow\s*down|slow[- ]?mo(?:tion)?|slower|замедл\w*)(?:\D{0,12}?(\d+(?:[.,]\d+)?)\s*(?:x|х|раз\w*)?)?", t)
         if m:
             ops.append({"op": "speed", "factor": 1.0 / (float(m.group(1).replace(",", ".")) if m.group(1) else 2.0)})
         else:
@@ -994,12 +994,69 @@ def parse_edit(text):
         ops.append({"op": "pixel"})
     elif re.search(r"retro|ретро|vhs|vintage|винтаж|black and white|ч/б|черно-бел|чёрно-бел|grayscale", t):
         ops.append({"op": "retro", "mono": bool(re.search(r"black and white|ч/б|черно-бел|чёрно-бел|grayscale", t))})
-    if re.search(r"mute|без звука|убери звук|убрать звук", t):
+    if re.search(r"mute|без звука|убери звук|убрать звук|выключи звук|отключи звук|заглуши|remove (?:the )?(?:audio|sound)|no sound", t):
         ops.append({"op": "mute"})
+    if re.search(r"\breverse\b|backwards|в обратн\w* (?:порядке|направлении)|задом напер[её]д|реверс|отмотай назад", t):
+        ops.append({"op": "reverse"})
+    if re.search(r"rotate|поверн\w*|поворот", t):
+        if re.search(r"180", t):
+            ops.append({"op": "rotate", "degrees": 180})
+        elif re.search(r"counter-?clockwise|anticlockwise|против часов|влево|left|налево", t):
+            ops.append({"op": "rotate", "degrees": 270})
+        else:
+            ops.append({"op": "rotate", "degrees": 90})
+    elif re.search(r"\bflip\b|mirror|отзеркал\w*|зеркал\w*|отраз\w*|переверн\w*", t):
+        vertical = bool(re.search(r"vertical|вверх ногами|по вертикали|переверн\w*|upside", t))
+        ops.append({"op": "flip", "axis": "v" if vertical else "h"})
+    if re.search(r"\bcrop\b|кроп\w*|кадрируй\w*|обрежь края|обрезать края", t):
+        m = re.search(r"(\d+)\s*[:xх/]\s*(\d+)", t)
+        aspect = (int(m.group(1)), int(m.group(2))) if m else (1, 1)
+        ops.append({"op": "crop", "aspect": list(aspect)})
+    m = re.search(r"(?:resize|scale|измени размер|поменяй размер|уменьши|увеличь|разрешени\w*)\D{0,20}?(\d{3,4})\s*(?:p\b|px|пикс)?", t)
+    if m and re.search(r"resize|scale|размер|уменьши|увеличь|разрешени|\d+p\b", t):
+        ops.append({"op": "resize", "height": int(m.group(1))})
+    elif re.search(r"\b(?:resize|downscale)\b|уменьши (?:видео|ролик)|измени размер", t):
+        ops.append({"op": "resize", "height": 480})
+    if re.search(r"stabili[sz]e|стабилизир\w*|убери тряск\w*|deshake", t):
+        ops.append({"op": "stabilize"})
+    if re.search(r"\bblur\b|размой|размыть|размыти\w*|блюр", t) and not re.search(r"убери размыт|remove blur|deblur", t):
+        ops.append({"op": "blur"})
+    if re.search(r"fade[ -]?in|fade[ -]?out|\bfade\b|плавн\w* (?:появлен\w*|исчезан\w*)|затемнени\w*|фейд", t):
+        ops.append({"op": "fade", "in": not re.search(r"fade[ -]?out", t) or bool(re.search(r"fade[ -]?in", t)),
+                    "out": not re.search(r"fade[ -]?in", t) or bool(re.search(r"fade[ -]?out", t))})
+    if re.search(r"loop|зацикл\w*|повтор\w* (?:видео|ролик)|repeat", t) and not re.search(r"reverse", t):
+        m = re.search(r"(\d+)\s*(?:times|раз)", t)
+        ops.append({"op": "loop", "count": max(2, min(6, int(m.group(1)))) if m else 2})
+    if re.search(r"\b(?:concat\w*|merge|join|stitch|combine)\b.*\b(?:videos?|clips?)\b|\b(?:videos?|clips?)\b.*\b(?:concat\w*|merge|join|stitch)\b|"
+                 r"склей\w*|склеи\w*|объедини\w* (?:видео|ролик\w*|клип\w*)|соедини\w* (?:видео|ролик\w*)", t):
+        ops.append({"op": "concat"})
+    if re.search(r"add (?:audio|music|sound|a song|track)|добавь (?:звук|музык\w*|аудио|песн\w*|трек)|наложи (?:музык\w*|звук|аудио)|поставь музык\w*", t):
+        ops.append({"op": "audio"})
+    if re.search(r"sepia|сепия", t) and not any(o["op"] == "retro" for o in ops):
+        ops.append({"op": "sepia"})
     return ops
 
 
-def edit_video(src, dest, ops, overlay_image="", cancel=None, on_progress=None):
+
+def _concat_videos(paths, dest, cancel=None):
+    """Join videos end to end, scaling each to the first video's size."""
+    info = probe(paths[0])
+    w, h = info["width"] or 768, info["height"] or 512
+    w -= w % 2
+    h -= h % 2
+    args = []
+    for p in paths:
+        args += ["-i", str(p)]
+    parts = []
+    for i in range(len(paths)):
+        parts.append(f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v{i}]")
+    chain = "".join(f"[v{i}]" for i in range(len(paths)))
+    fc = ";".join(parts) + f";{chain}concat=n={len(paths)}:v=1:a=0[out]"
+    _run_ffmpeg([*args, "-filter_complex", fc, "-map", "[out]", "-c:v", "libx264", "-crf", "18",
+                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", str(dest)], cancel)
+
+
+def edit_video(src, dest, ops, overlay_image="", cancel=None, on_progress=None, extra_videos=None, audio_path=""):
     """Apply ffmpeg operations in order. Returns the output path."""
     src, dest = Path(src), Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1058,6 +1115,72 @@ def edit_video(src, dest, ops, overlay_image="", cancel=None, on_progress=None):
                 _run_ffmpeg(["-i", str(cur), "-vf", vf, *common_out, "-c:a", "copy", str(out)], cancel)
             elif kind == "mute":
                 _run_ffmpeg(["-i", str(cur), "-c:v", "copy", "-an", str(out)], cancel)
+            elif kind == "reverse":
+                args = ["-i", str(cur), "-vf", "reverse"]
+                args += ["-af", "areverse", "-c:a", "aac"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "rotate":
+                deg = int(op.get("degrees") or 90) % 360
+                vf = {90: "transpose=1", 180: "transpose=1,transpose=1", 270: "transpose=2"}.get(deg, "transpose=1")
+                args = ["-i", str(cur), "-vf", vf]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "flip":
+                args = ["-i", str(cur), "-vf", "vflip" if op.get("axis") == "v" else "hflip"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "crop":
+                aw, ah = (op.get("aspect") or [1, 1])[:2]
+                aw, ah = max(1, int(aw)), max(1, int(ah))
+                vf = (f"crop='if(gt(iw/ih,{aw}/{ah}),ih*{aw}/{ah},iw)':'if(gt(iw/ih,{aw}/{ah}),ih,iw*{ah}/{aw})'")
+                args = ["-i", str(cur), "-vf", vf]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "resize":
+                h = max(64, min(2160, int(op.get("height") or 480)))
+                h -= h % 2
+                args = ["-i", str(cur), "-vf", f"scale=-2:{h}"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "stabilize":
+                args = ["-i", str(cur), "-vf", "deshake"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "blur":
+                args = ["-i", str(cur), "-vf", "gblur=sigma=8"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "sepia":
+                args = ["-i", str(cur), "-vf", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "fade":
+                dur = float(probe(cur).get("duration") or 0) or 3.0
+                parts = []
+                if op.get("in", True):
+                    parts.append("fade=t=in:st=0:d=0.6")
+                if op.get("out", True):
+                    parts.append(f"fade=t=out:st={max(0.0, dur - 0.6):.3f}:d=0.6")
+                args = ["-i", str(cur), "-vf", ",".join(parts) or "null"]
+                args += ["-c:a", "copy"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "loop":
+                n = max(2, min(6, int(op.get("count") or 2)))
+                args = ["-stream_loop", str(n - 1), "-i", str(cur)]
+                args += ["-c:a", "aac"] if _has_audio(cur) else ["-an"]
+                _run_ffmpeg([*args, *common_out, str(out)], cancel)
+            elif kind == "concat":
+                extra = [Path(v) for v in (extra_videos or []) if v and Path(v) != Path(src)]
+                if not extra:
+                    raise VideoError("Attach a second video to join them.")
+                _concat_videos([Path(cur), *extra], out, cancel)
+            elif kind == "audio":
+                if not audio_path:
+                    raise VideoError("Attach an audio file together with the video to add it.")
+                _run_ffmpeg(["-i", str(cur), "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0",
+                             "-c:v", "copy", "-c:a", "aac", "-shortest", str(out)], cancel)
+            else:
+                raise VideoError(f"Unknown edit: {kind}")
             cur = out
         if cur != dest:
             shutil.copy2(cur, dest)

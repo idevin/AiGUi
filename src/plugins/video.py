@@ -7,17 +7,84 @@ import video_gen as vg
 
 from . import Plugin
 
-_VIDEO_WORD = r"(?:video|videos|clip|clips|movie|animation|видео|ролик\w*|клип\w*|анимаци\w*|мультик\w*)"
-_MAKE = (r"(?:generate|make|create|render|produce|animate|сгенерируй|сгенери|сгенерить|сгенерь|сделай|создай|"
-         r"создать|оживи|оживить|анимируй)")
+_VIDEO_WORD = (r"(?:videos?|clips?|movies?|animations?|reels?|footage|timelapses?|time-lapses?|cutscenes?|intros?|outros?|"
+              r"promos?|teasers?|trailers?|shorts?|gifs?|loops?|видео\w{0,3}|ролик\w*|клип\w*|анимаци\w*|мультик\w*|"
+              r"мультфильм\w*|фильм\w*|футаж\w*|шортс\w*|рилс\w*|таймлапс\w*|интро|аутро|промо|тизер\w*|трейлер\w*|"
+              r"заставк\w*|гифк?\w*)")
+# "видео" must not swallow "видеокарту", "видеоредактор", "видеосвязь".
+_VIDEO_NOUN = (r"(?:videos?|clips?|movies?|animations?|reels?|footage|timelapses?|time-lapses?|cutscenes?|intros?|outros?|"
+               r"promos?|teasers?|trailers?|shorts?|gifs?|видео(?:ролик\w*|клип\w*|ряд)?|ролик\w*|клип\w*|анимаци\w*|"
+               r"мультик\w*|мультфильм\w*|фильм\w*|футаж\w*|шортс\w*|рилс\w*|таймлапс\w*|интро|аутро|промо|тизер\w*|"
+               r"трейлер\w*|заставк\w*|гифк?\w*)")
+_MAKE = (r"(?:generate|make|create|render|produce|animate|shoot|film|build|draw|compose|design|"
+         r"сгенерируй\w*|сгенери|сгенерить|сгенерь|сгенерировать|сделай\w*|сделать|создай\w*|создать|нарисуй\w*|"
+         r"сними|снять|анимируй\w*|оживи\w*|оживить|отрендери\w*|отрендерь|собери|собрать|смонтируй|запиши)")
 
 GEN_RE = re.compile(
     r"^\s*/video\b"
-    r"|\b" + _MAKE + r"\b[^.!?\n]{0,40}?\b" + _VIDEO_WORD + r"\b"
+    r"|\b" + _MAKE + r"\b[^.!?\n]{0,40}?\b" + _VIDEO_NOUN + r"\b"
     r"|\b(?:text|image)[- ]to[- ]video\b"
     r"|\b(?:restyle|re-style|restyling)\b"
     r"|\b(?:переделай|переделать|перерисуй|стилизуй)\b[^.!?\n]{0,30}\b(?:видео|ролик\w*|клип\w*)\b"
     r"|\b(?:animate|оживи|оживить|анимируй)\b",
+    re.I)
+
+# Requests that talk about video but want text back: scripts, advice, explanations.
+_TEXT_TASK_RE = re.compile(
+    r"\b(?:напиши|написать|сочини|придумай|расскажи|рассказать|опиши|описать|объясни|посоветуй|порекомендуй|"
+    r"подскажи|переведи|перескажи|сравни|перечисли|сценари\w*|write|tell|describe|explain|recommend|suggest|"
+    r"advise|compare|list|summari[sz]e|translate|script|screenplay|storyboard text)\b",
+    re.I)
+
+# Pure questions / analysis about an attached video: these stay with the chat model.
+_INFO_RE = re.compile(
+    r"^\s*(?:а\s+|и\s+|ну\s+|please\s+|пожалуйста\s+)?(?:что|чего|о\s+ч[её]м|какой|какая|какое|какие|каков\w*|сколько|"
+    r"почему|зачем|где|когда|кто|чей|чья|есть\s+ли|можно\s+ли|как|опиши|описать|перескажи|транскриб\w*|"
+    r"расшифруй|расшифровать|расскажи|объясни|проанализируй|анализ|перечисли|покажи\s+что|what|what's|whats|"
+    r"which|who|why|where|when|how|is|are|does|do|can\s+you\s+(?:tell|describe|explain)|describe|summari[sz]e|"
+    r"transcribe|explain|analy[sz]e|tell\s+me|list|identify|recogni[sz]e|caption\s+this|extract\s+(?:the\s+)?(?:text|audio))\b"
+    r"|\b(?:что\s+(?:на|в)\s+(?:этом\s+)?видео|о\s+ч[её]м\s+(?:это\s+)?видео|what's\s+in\s+(?:this|the)\s+video|"
+    r"what\s+is\s+(?:in|on|happening\s+in)\s+(?:this|the)\s+video|how\s+long|how\s+many\s+frames|"
+    r"как(?:ая|ой)\s+(?:длина|длительность|разрешение|кодек|размер|fps)|сколько\s+(?:длится|секунд|кадров))\b",
+    re.I)
+
+_EDIT_VERB = (r"(?:add|insert|put|place|overlay|composite|superimpose|paste|draw|remove|erase|delete|cut|trim|crop|"
+              r"split|merge|concat\w*|stitch|join|combine|edit|modify|change|replace|swap|restyle|re-style|styl[iz]e\w*|"
+              r"transform|turn|convert|speed|slow|reverse|flip|mirror|rotate|resize|scale|stabili[sz]e|mute|unmute|"
+              r"blur|sharpen|fade|loop|reverse|colou?r|grade|upscale|enhance|"
+              r"добав\w*|встав\w*|помест\w*|налож\w*|подстав\w*|дорисуй\w*|приклей\w*|посади|постав\w*|убер\w*|убра\w*|"
+              r"удал\w*|сотр\w*|стереть|выреж\w*|выреза\w*|обреж\w*|обреза\w*|склей\w*|склеи\w*|объедин\w*|смонтируй\w*|"
+              r"монтируй|отредактир\w*|редактир\w*|измен\w*|поменяй\w*|замен\w*|переделай\w*|перерисуй\w*|перекрась\w*|"
+              r"перекраши\w*|перестилиз\w*|стилиз\w*|преврат\w*|ускор\w*|замедл\w*|переверн\w*|отзеркал\w*|отраз\w*|"
+              r"поверн\w*|кропн\w*|кадрируй\w*|стабилизир\w*|размой|размыть|блюр\w*|зацикл\w*|обесцвет\w*|"
+              r"сделай|сделать)")
+_EDIT_VERB_RE = re.compile(r"\b" + _EDIT_VERB + r"\b", re.I)
+_VIDEO_NOUN_RE = re.compile(r"\b" + _VIDEO_NOUN + r"\b", re.I)
+
+# Image-to-video: motion requests for an attached picture.
+_I2V_RE = re.compile(
+    r"\b(?:animate|animation|bring\s+(?:it\s+|this\s+)?to\s+life|come\s+to\s+life|make\s+(?:it|this|him|her|them)\s+move|"
+    r"move|moving|motion|turn\s+(?:it|this)\s+into\s+(?:a\s+)?video|to\s+video|pan|zoom|dolly|camera|"
+    r"оживи\w*|оживить|анимируй\w*|анимаци\w*|сделай\s+(?:из\s+)?(?:это\w*\s+|картинк\w*\s+|фото\w*\s+)?(?:видео|ролик\w*)|"
+    r"преврати\w*\s+(?:это\s+|картинку\s+|фото\s+)?в\s+(?:видео|ролик\w*|анимаци\w*)|заставь\w*\s+\w*\s*двига\w*|"
+    r"двига\w*|движени\w*|шевели\w*|наезд|отъезд|панорам\w*|проезд\s+камер\w*|камер\w*|видео|ролик\w*)\b",
+    re.I)
+
+# Deterministic ffmpeg edits (as opposed to AI restyling / object insertion).
+FFMPEG_RE = re.compile(
+    r"\b(?:trim|cut|speed\s*up|speed|faster|slow\s*down|slow[- ]?mo(?:tion)?|slower|reverse|backwards?|flip|mirror|rotate|"
+    r"crop|resize|scale|stabili[sz]e|deshake|mute|unmute|fade|blur|concat\w*|merge|join|stitch|watermark|"
+    r"overlay|logo|subtitles?|captions?|pixel\w*|retro|vhs|vintage|grayscale|black\s+and\s+white|sepia|"
+    r"colou?r\s+correct\w*|brightness|contrast|saturation|loop|"
+    r"обрежь|обрезать|обреж\w*|вырежи|вырезать|подрежь|ускор\w*|замедл\w*|реверс\w*|задом\s+напер[её]д|"
+    r"обратн\w*\s+(?:порядке|воспроизв\w*)|отзеркал\w*|отраж\w*|зеркал\w*|переверн\w*|поверн\w*|разверн\w*|"
+    r"кропн\w*|кадрируй\w*|обрежь\s+края|измени\s+размер|поменяй\s+размер|уменьши|увеличь|масштаб\w*|разрешени\w*\s+\d+|"
+    r"стабилизир\w*|убери\s+звук|убрать\s+звук|без\s+звука|выключи\s+звук|отключи\s+звук|заглуши|верни\s+звук|"
+    r"плавн\w*\s+(?:появлен\w*|исчезан\w*)|затемнени\w*|фейд\w*|размой|размыть|размыти\w*|блюр\w*|"
+    r"склей\w*|склеи\w*|объедини\w*|соедини\w*|надпись|водяной\s+знак|наложи|логотип|субтитр\w*|титр\w*|"
+    r"пиксель\w*|пиксел\w*|ретро|винтаж|ч/б|ч[её]рно-бел\w*|сепия|цветокоррекц\w*|яркост\w*|контраст\w*|"
+    r"насыщенност\w*|зацикл\w*|добавь\s+(?:звук|музык\w*|аудио|песн\w*|трек)|add\s+(?:audio|music|sound|song|track)|"
+    r"add\s+(?:text|title|caption|subtitles?)|добавь\s+(?:текст|надпись|титр\w*|субтитр\w*|заголовок))\b",
     re.I)
 
 EDIT_RE = re.compile(
@@ -32,19 +99,75 @@ _LEAD_RE = re.compile(
     re.I)
 
 
+_SMALLTALK_RE = re.compile(
+    r"^\s*(?:спасибо\w*|благодарю|thanks|thank\s+you|thx|ок|ok|okay|окей|привет\w*|hello|hi|hey|пока|bye|"
+    r"хорошо|отлично|класс|супер|cool|nice|great|да|нет|yes|no|понятно|ясно|got\s+it)\s*[!.…]*\s*$",
+    re.I)
+
+
+def is_info_request(text):
+    """A question or analysis request about a video, which the chat model should answer."""
+    return bool(_INFO_RE.search(text or ""))
+
+
+def is_ffmpeg_edit(text):
+    """True when the request is a deterministic ffmpeg edit that parse_edit can carry out."""
+    return bool(FFMPEG_RE.search(text or "") and vg.parse_edit(text))
+
+
 def is_edit_request(text, has_video):
-    return bool(has_video and EDIT_RE.search(text or "") and vg.parse_edit(text))
+    if not has_video:
+        return False
+    if is_ffmpeg_edit(text):
+        return True
+    return bool(EDIT_RE.search(text or "") and vg.parse_edit(text))
+
+
+def video_route(text, has_video=False, has_image=False):
+    """Which Video skill mode a chat turn asks for: 't2v', 'i2v', 'v2v', 'edit', or '' for none."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if re.match(r"^\s*/video\b", t, re.I):
+        if has_video:
+            return "edit" if is_ffmpeg_edit(t) else "v2v"
+        return "i2v" if has_image else "t2v"
+    info = is_info_request(t)
+    if has_video:
+        if info and not _EDIT_VERB_RE.search(t):
+            return ""
+        if is_ffmpeg_edit(t):
+            return "edit"
+        # With a video attached, any instruction goes to the Video skill; only questions stay in chat.
+        if info:
+            return ""
+        if _TEXT_TASK_RE.search(t) and not _EDIT_VERB_RE.search(t):
+            return ""
+        if _SMALLTALK_RE.search(t):
+            return ""
+        return "v2v"
+    if info:
+        return ""
+    if has_image and (_I2V_RE.search(t) or GEN_RE.search(t)):
+        if _TEXT_TASK_RE.search(t) and not _I2V_RE.search(r"\b(?:animate|оживи|оживить|анимируй)\b") :
+            if not re.search(r"\b(?:animate|оживи\w*|анимируй\w*|видео|ролик\w*|video)\b", t, re.I):
+                return ""
+        return "i2v"
+    if _TEXT_TASK_RE.search(t) and not re.search(r"\b(?:сгенерируй\w*|сгенери|сгенерить|сгенерь|generate|render|отрендери\w*)\b", t, re.I):
+        return ""
+    if GEN_RE.search(t):
+        return "t2v"
+    # "добавь в видео кота", "edit the clip": an edit verb aimed at a video, even if none is attached yet.
+    if _EDIT_VERB_RE.search(t) and _VIDEO_NOUN_RE.search(t):
+        return "t2v"
+    if re.search(r"\b(?:в|на|к|из|into|in|on|to|from)\s+(?:это\w*\s+|the\s+|this\s+)?" + _VIDEO_NOUN + r"\b", t, re.I) \
+            and _EDIT_VERB_RE.search(t):
+        return "t2v"
+    return ""
 
 
 def is_video_request(text, has_video=False, has_image=False):
-    t = text or ""
-    if is_edit_request(t, has_video):
-        return True
-    if GEN_RE.search(t):
-        return True
-    if has_video and re.search(r"\b(?:restyle|style|стил\w*|переделай|перерисуй|anime|аниме|pixel|пиксель)\b", t, re.I):
-        return True
-    return False
+    return bool(video_route(text, has_video=has_video, has_image=has_image))
 
 
 def clean_prompt(text):

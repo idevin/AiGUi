@@ -3278,7 +3278,7 @@ class Backend(QObject):
                 start -= 1
             else:
                 break
-        images, videos = [], []
+        images, videos, audios = [], [], []
         for m in items[start:end]:
             c = m.get("card") or {}
             if (m.get("kind") or "") == "file" and c.get("path"):
@@ -3286,15 +3286,18 @@ class Backend(QObject):
                     images.append(c["path"])
                 elif c.get("fileKind") == "video":
                     videos.append(c["path"])
-        return images, videos
+            elif (m.get("kind") or "") == "audio" and c.get("path"):
+                audios.append(c["path"])
+            elif (m.get("kind") or "") == "file" and c.get("path") and c.get("fileKind") == "audio":
+                audios.append(c["path"])
+        return images, videos, audios
 
     def _maybe_video_turn(self, text):
         if not self._plugins.enabled("video"):
             return False
-        images, videos = self._turn_attachments()
-        if text.startswith("/video"):
-            pass
-        elif not plug_video.is_video_request(text, has_video=bool(videos), has_image=bool(images)):
+        images, videos, audios = self._turn_attachments()
+        route = plug_video.video_route(text, has_video=bool(videos), has_image=bool(images))
+        if not route:
             return False
         p = self._plugins.get("video")
         model = self._video_model()
@@ -3311,16 +3314,12 @@ class Backend(QObject):
                "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
                "chat_model": self._current_model,
                "prompt": plug_video.clean_prompt(text), "image": images[0] if images else "",
-               "video": videos[-1] if videos else "", "edit": None}
-        if videos and plug_video.is_edit_request(text, True):
-            job["kind"] = "edit"
+               "video": videos[-1] if videos else "", "edit": None,
+               "extra_videos": videos[:-1] if len(videos) > 1 else [],
+               "audio": audios[-1] if audios else ""}
+        job["kind"] = route
+        if route == "edit":
             job["edit"] = vg.parse_edit(text)
-        elif videos:
-            job["kind"] = "v2v"
-        elif images:
-            job["kind"] = "i2v"
-        else:
-            job["kind"] = "t2v"
         if job["kind"] == "i2v" and "i2v" not in vg.model_info(model)["modes"]:
             job["model"] = "ltx-2b"  # Wan 2.1 1.3B is text-to-video only
         self._start_video(job)
@@ -3386,7 +3385,8 @@ class Backend(QObject):
                 if job["kind"] == "edit":
                     prog(0.05, "Editing video…")
                     vg.edit_video(job["video"], dest, job["edit"], overlay_image=job["image"],
-                                  cancel=cancel, on_progress=prog)
+                                  cancel=cancel, on_progress=prog,
+                                  extra_videos=job.get("extra_videos") or [], audio_path=job.get("audio") or "")
                     res = {"path": str(dest), **vg.probe(dest)}
                 else:
                     used = job["prompt"]
