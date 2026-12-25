@@ -5901,6 +5901,12 @@ def main():
     except Exception:
         app = QGuiApplication(sys.argv)
     apply_dark_theme(app)
+    # Only one AiGUi per user and data directory: a second launch raises the running window and exits.
+    import single_instance
+    instance_guard = single_instance.SingleInstance(DATA, app)
+    if not instance_guard.acquire():
+        return
+
     app.setApplicationName(APP_ID)
     app.setOrganizationName("local")
     app.setApplicationDisplayName(APP_NAME)
@@ -5924,6 +5930,8 @@ def main():
     if not engine.rootObjects():
         sys.exit(1)
     setup_tray(app, backend, engine.rootObjects()[0])
+    instance_guard.activated.connect(backend.showWindow)
+    app.aboutToQuit.connect(instance_guard.close)
     attach = _arg("--attach")
     if attach:
         QTimer.singleShot(300, lambda: backend.attachAudio(attach))

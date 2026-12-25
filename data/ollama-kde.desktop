@@ -11,3 +11,4 @@ MimeType=audio/x-wav;audio/wav;audio/flac;audio/mpeg;audio/ogg;audio/mp4;audio/x
 Keywords=ollama;llm;ai;chat;qwen;llama;audio;loudness;lufs;
 StartupNotify=true
 StartupWMClass=ollama-kde
+SingleMainWindow=true
