@@ -80,30 +80,23 @@ Rectangle {
                     readonly property bool isBusy: del.rowType === "chat" && !!del.modelData.id
                                                    && backend.busyChatIds.indexOf(del.modelData.id) >= 0
                     background: Item {
-                        // Active process: breathing crimson tint + pulsing crimson border.
-                        Rectangle {
-                            id: busyGlow
-                            anchors.fill: parent
-                            visible: del.isBusy
-                            radius: Theme.surface("row").radius
-                            color: Qt.rgba(0.776, 0.180, 0.227, 0.16)
-                            border.width: 1
-                            border.color: Theme.accent
-                            opacity: 0.55
-                            SequentialAnimation on opacity {
-                                running: del.isBusy && del.visible
-                                loops: Animation.Infinite
-                                NumberAnimation { from: 0.45; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
-                                NumberAnimation { from: 1.0; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
-                            }
-                        }
+                        // Only the selected (clicked) chat is highlighted in crimson.
+                        // Chats with a running process keep the default look and show the wave indicator.
                         Rectangle {
                             anchors.fill: parent
                             visible: del.hovered && !del.highlighted && !del.isSection
                             radius: Theme.surface("row").radius
                             color: Qt.rgba(1, 1, 1, 0.06)
                         }
-                        Panel { kind: "row"; anchors.fill: parent; visible: del.highlighted }
+                        Rectangle {
+                            id: selectedBg
+                            anchors.fill: parent
+                            visible: del.highlighted
+                            radius: Theme.surface("row").radius
+                            color: Qt.rgba(0.776, 0.180, 0.227, 0.20)
+                            border.width: 1
+                            border.color: Theme.accent
+                        }
                         Rectangle {
                             visible: del.highlighted
                             width: 3; height: 22; radius: 2
@@ -217,40 +210,46 @@ Rectangle {
                                     font: Theme.smallFont
                                 }
                             }
-                            // Mini equalizer shown while this chat has a process running.
-                            Item {
-                                id: busyEq
+                            // Thin undulating crimson wave shown while this chat has a process running.
+                            Canvas {
+                                id: busyWave
                                 objectName: "chatBusyIndicator"
                                 visible: del.isBusy
-                                Layout.preferredWidth: 16
-                                Layout.preferredHeight: 16
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 14
                                 Layout.alignment: Qt.AlignVCenter
                                 Layout.rightMargin: 2
-                                Row {
-                                    anchors.centerIn: parent
-                                    spacing: 2
-                                    Repeater {
-                                        model: 3
-                                        Rectangle {
-                                            id: bar
-                                            required property int index
-                                            width: 3
-                                            height: 14
-                                            radius: 1.5
-                                            color: Theme.accent
-                                            anchors.bottom: parent.bottom
-                                            transformOrigin: Item.Bottom
-                                            scale: 0.35
-                                            SequentialAnimation on scale {
-                                                running: del.isBusy && del.visible
-                                                loops: Animation.Infinite
-                                                PauseAnimation { duration: bar.index * 140 }
-                                                NumberAnimation { from: 0.35; to: 1.0; duration: 380; easing.type: Easing.InOutSine }
-                                                NumberAnimation { from: 1.0; to: 0.35; duration: 380; easing.type: Easing.InOutSine }
-                                                PauseAnimation { duration: (2 - bar.index) * 140 }
-                                            }
-                                        }
+                                antialiasing: true
+                                property real phase: 0
+                                onPhaseChanged: requestPaint()
+                                onVisibleChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.reset()
+                                    if (!visible)
+                                        return
+                                    ctx.strokeStyle = "#E04050"
+                                    ctx.lineWidth = 1.5
+                                    ctx.lineCap = "round"
+                                    ctx.lineJoin = "round"
+                                    const mid = height / 2
+                                    const amp = height / 2 - 1.5
+                                    ctx.beginPath()
+                                    for (let x = 0; x <= width; x += 1) {
+                                        const y = mid + Math.sin((x / width) * Math.PI * 3 + phase) * amp
+                                        if (x === 0)
+                                            ctx.moveTo(x + 0.75, y)
+                                        else
+                                            ctx.lineTo(x, y)
                                     }
+                                    ctx.stroke()
+                                }
+                                NumberAnimation on phase {
+                                    running: del.isBusy && del.visible
+                                    from: 0
+                                    to: Math.PI * 2
+                                    duration: 1500
+                                    loops: Animation.Infinite
                                 }
                             }
                             QQC2.ToolButton {

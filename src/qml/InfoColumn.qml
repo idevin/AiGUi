@@ -170,7 +170,7 @@ ColumnLayout {
     QQC2.Label {
         objectName: "skillsHeader"
         text: qsTr("SKILLS")
-        Layout.topMargin: 4
+        Layout.topMargin: 16
         Layout.leftMargin: 6
         font.family: Theme.bodyFamily
         font.pointSize: Theme.smallFont.pointSize
