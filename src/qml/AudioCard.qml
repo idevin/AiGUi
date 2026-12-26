@@ -60,13 +60,35 @@ Rectangle {
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
-                QQC2.Label {
+                TextEdit {
+                    objectName: "audioCardTitle"
                     text: card.info.file || ""
                     font.weight: Font.DemiBold
-                    elide: Text.ElideMiddle
+                    color: Kirigami.Theme.textColor
+                    wrapMode: TextEdit.NoWrap
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    clip: contentWidth > width
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            audioTextMenu.target = parent
+                            audioTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
-                QQC2.Label {
+                TextEdit {
+                    objectName: "audioCardStatus"
                     readonly property var f: card.rep.format || ({})
                     text: card.done ? [String(f.codec_short || "").toUpperCase(), (f.sample_rate || 0) + " Hz",
                                        f.channels === 1 ? qsTr("mono") : f.channels === 2 ? qsTr("stereo") : qsTr("%1 ch").arg(f.channels),
@@ -75,8 +97,27 @@ Rectangle {
                          : card.failed ? qsTr("Analysis failed") : card.info.stage || ""
                     font: Theme.smallFont
                     opacity: 0.7
-                    elide: Text.ElideRight
+                    wrapMode: TextEdit.NoWrap
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    clip: contentWidth > width
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            audioTextMenu.target = parent
+                            audioTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
             }
             QQC2.Label {
@@ -234,19 +275,55 @@ Rectangle {
                 font: Theme.smallFont; opacity: 0.7
             }
             TextEdit {
+                objectName: "audioCardTranscript"
                 Layout.fillWidth: true
                 text: card.sub("speech.text") || ""
-                readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                wrapMode: TextEdit.Wrap
                 color: Kirigami.Theme.textColor
                 font.italic: true
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint) => {
+                        audioTextMenu.target = parent
+                        audioTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                    }
+                }
             }
         }
-        QQC2.Label {
+        TextEdit {
+            objectName: "audioCardSpeechNote"
             Layout.fillWidth: true
             visible: card.done && !card.sub("speech.text") && !!(card.sub("speech.note") || card.sub("speech.error"))
             text: qsTr("Speech recognition: %1").arg(card.sub("speech.error") || card.sub("speech.note") || "")
             font: Theme.smallFont; opacity: 0.55
-            wrapMode: Text.Wrap
+            wrapMode: TextEdit.Wrap
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    audioTextMenu.target = parent
+                    audioTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         RowLayout {
@@ -273,6 +350,73 @@ Rectangle {
                 visible: card.done
                 text: qsTr("analysed in %1 s").arg(card.n(card.rep.elapsed_s, 1))
                 font: Theme.smallFont; opacity: 0.5
+            }
+        }
+    }
+
+    // Right-click menu for the selectable text blocks (same look as the chat message menu).
+    QQC2.Menu {
+        id: audioTextMenu
+        objectName: "audioTextMenu"
+        property var target: null
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 6
+        bottomPadding: 6
+        background: Panel { kind: "menu"; implicitWidth: 160 }
+        QQC2.MenuItem {
+            id: audioCopyItem
+            objectName: "audioCopyItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Copy")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: audioCopyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : audioCopyItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: audioCopyItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = audioTextMenu.target
+                if (!t) return
+                if (t.selectedText.length > 0) {
+                    t.copy()
+                } else {
+                    t.selectAll()
+                    t.copy()
+                    t.deselect()
+                }
+            }
+        }
+        QQC2.MenuItem {
+            id: audioSelectAllItem
+            objectName: "audioSelectAllItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Select All")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: audioSelectAllItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : audioSelectAllItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: audioSelectAllItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = audioTextMenu.target
+                if (!t) return
+                t.forceActiveFocus()
+                t.selectAll()
             }
         }
     }

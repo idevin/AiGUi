@@ -55,15 +55,48 @@ Rectangle {
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
-                QQC2.Label {
+                TextEdit {
+                    id: videoCardTitle
+                    objectName: "videoCardTitle"
                     text: card.info.prompt || qsTr("Video")
                     font.weight: Font.DemiBold
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                    color: Kirigami.Theme.textColor
+                    wrapMode: TextEdit.Wrap
                     Layout.fillWidth: true
+                    // Keep the title to two lines like the former elided label; the full text stays selectable (Select All, Ctrl+C).
+                    clip: lineCount > 2
+                    readonly property real twoLineHeight: lineCount > 0 ? contentHeight / lineCount * 2 : implicitHeight
+                    Layout.preferredHeight: lineCount > 2 ? twoLineHeight : implicitHeight
+                    Layout.maximumHeight: lineCount > 2 ? twoLineHeight : implicitHeight
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            videoTextMenu.target = parent
+                            videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
+                    QQC2.Label {
+                        visible: videoCardTitle.lineCount > 2
+                        text: "\u2026"
+                        font: videoCardTitle.font
+                        color: videoCardTitle.color
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        leftPadding: 2
+                        background: Rectangle { color: card.color }
+                    }
                 }
-                QQC2.Label {
+                TextEdit {
                     objectName: "videoCardStatus"
                     text: card.failed ? qsTr("Video generation failed")
                         : card.stopped ? qsTr("Stopped")
@@ -76,8 +109,25 @@ Rectangle {
                         : (card.info.stage || qsTr("Generating video…"))
                     font: Theme.smallFont
                     opacity: 0.7
-                    wrapMode: Text.Wrap
+                    wrapMode: TextEdit.Wrap
                     Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            videoTextMenu.target = parent
+                            videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
             }
         }
@@ -105,12 +155,30 @@ Rectangle {
             }
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "videoCardError"
             visible: card.failed && !!(card.info.error)
             text: card.info.error || ""
-            wrapMode: Text.Wrap
+            wrapMode: TextEdit.Wrap
             color: Kirigami.Theme.negativeTextColor
             Layout.fillWidth: true
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    videoTextMenu.target = parent
+                    videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         Item {
@@ -200,33 +268,88 @@ Rectangle {
                     onClicked: promptInfo.expanded = !promptInfo.expanded
                 }
             }
-            QQC2.Label {
+            TextEdit {
                 objectName: "videoEnhancedPrompt"
                 visible: promptInfo.expanded
                 text: card.info.enhancedPrompt || card.info.sentPrompt || ""
                 font: Theme.smallFont
                 opacity: 0.8
-                wrapMode: Text.Wrap
+                wrapMode: TextEdit.Wrap
                 Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint) => {
+                        videoTextMenu.target = parent
+                        videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                    }
+                }
             }
-            QQC2.Label {
+            TextEdit {
+                objectName: "videoOriginalPrompt"
                 visible: promptInfo.expanded && !!card.info.enhanced && !!(card.info.originalPrompt)
                          && card.info.originalPrompt !== card.info.enhancedPrompt
                 text: qsTr("Original: %1").arg(card.info.originalPrompt || "")
                 font: Theme.smallFont
                 opacity: 0.5
-                wrapMode: Text.Wrap
+                wrapMode: TextEdit.Wrap
                 Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint) => {
+                        videoTextMenu.target = parent
+                        videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                    }
+                }
             }
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "videoCardPath"
             visible: card.done
             text: card.info.path || ""
             font: Theme.smallFont
             opacity: 0.5
-            elide: Text.ElideMiddle
+            wrapMode: TextEdit.NoWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            clip: contentWidth > width
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    videoTextMenu.target = parent
+                    videoTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         RowLayout {
@@ -257,5 +380,71 @@ Rectangle {
         defaultSuffix: "mp4"
         currentFile: "file://" + (card.info.path ? String(card.info.path).split("/").pop() : "video.mp4")
         onAccepted: backend.saveFileAs(card.info.path, selectedFile)
+    }
+    // Right-click menu for the selectable text blocks (same look as the chat message menu).
+    QQC2.Menu {
+        id: videoTextMenu
+        objectName: "videoTextMenu"
+        property var target: null
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 6
+        bottomPadding: 6
+        background: Panel { kind: "menu"; implicitWidth: 160 }
+        QQC2.MenuItem {
+            id: videoCopyItem
+            objectName: "videoCopyItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Copy")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: videoCopyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : videoCopyItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: videoCopyItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = videoTextMenu.target
+                if (!t) return
+                if (t.selectedText.length > 0) {
+                    t.copy()
+                } else {
+                    t.selectAll()
+                    t.copy()
+                    t.deselect()
+                }
+            }
+        }
+        QQC2.MenuItem {
+            id: videoSelectAllItem
+            objectName: "videoSelectAllItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Select All")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: videoSelectAllItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : videoSelectAllItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: videoSelectAllItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = videoTextMenu.target
+                if (!t) return
+                t.forceActiveFocus()
+                t.selectAll()
+            }
+        }
     }
 }

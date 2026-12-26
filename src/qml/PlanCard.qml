@@ -87,30 +87,85 @@ Rectangle {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    QQC2.Label {
+                    TextEdit {
+                        objectName: "planStepLabel"
                         text: stepRow.modelData.label || stepRow.modelData.tool || ""
+                        color: Kirigami.Theme.textColor
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
+                        wrapMode: TextEdit.Wrap
+                        readOnly: true
+                        selectByMouse: true
+                        selectByKeyboard: true
+                        persistentSelection: true
+                        activeFocusOnPress: true
+                        padding: 0
+                        textFormat: TextEdit.PlainText
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#ffffff"
+                        HoverHandler { cursorShape: Qt.IBeamCursor }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: (eventPoint) => {
+                                planTextMenu.target = parent
+                                planTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                            }
+                        }
                     }
-                    QQC2.Label {
+                    TextEdit {
+                        objectName: "planStepResult"
                         visible: (stepRow.modelData.result || "").length > 0
                         text: stepRow.modelData.result || ""
                         font: Theme.smallFont
                         color: stepRow.modelData.state === "error" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
+                        wrapMode: TextEdit.Wrap
+                        readOnly: true
+                        selectByMouse: true
+                        selectByKeyboard: true
+                        persistentSelection: true
+                        activeFocusOnPress: true
+                        padding: 0
+                        textFormat: TextEdit.PlainText
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#ffffff"
+                        HoverHandler { cursorShape: Qt.IBeamCursor }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: (eventPoint) => {
+                                planTextMenu.target = parent
+                                planTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "planOutput"
             visible: card.st === "done" && (card.plan.output || "").length > 0
             text: qsTr("Saved as %1").arg(card.plan.output || "")
             font: Theme.smallFont
             opacity: 0.7
-            wrapMode: Text.WrapAnywhere
+            wrapMode: TextEdit.WrapAnywhere
             Layout.fillWidth: true
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    planTextMenu.target = parent
+                    planTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         RowLayout {
@@ -131,6 +186,73 @@ Rectangle {
                 primary: true
                 enabled: card.canRun
                 onClicked: backend.executePlan(card.uid)
+            }
+        }
+    }
+
+    // Right-click menu for the selectable text blocks (same look as the chat message menu).
+    QQC2.Menu {
+        id: planTextMenu
+        objectName: "planTextMenu"
+        property var target: null
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 6
+        bottomPadding: 6
+        background: Panel { kind: "menu"; implicitWidth: 160 }
+        QQC2.MenuItem {
+            id: planCopyItem
+            objectName: "planCopyItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Copy")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: planCopyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : planCopyItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: planCopyItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = planTextMenu.target
+                if (!t) return
+                if (t.selectedText.length > 0) {
+                    t.copy()
+                } else {
+                    t.selectAll()
+                    t.copy()
+                    t.deselect()
+                }
+            }
+        }
+        QQC2.MenuItem {
+            id: planSelectAllItem
+            objectName: "planSelectAllItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Select All")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: planSelectAllItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : planSelectAllItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: planSelectAllItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = planTextMenu.target
+                if (!t) return
+                t.forceActiveFocus()
+                t.selectAll()
             }
         }
     }

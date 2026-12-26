@@ -45,13 +45,33 @@ Rectangle {
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
-                QQC2.Label {
+                TextEdit {
+                    objectName: "imageCardTitle"
                     text: card.info.prompt || qsTr("Image")
                     font.weight: Font.DemiBold
-                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.textColor
+                    wrapMode: TextEdit.Wrap
                     Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            imageTextMenu.target = parent
+                            imageTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
-                QQC2.Label {
+                TextEdit {
+                    objectName: "imageCardStatus"
                     text: card.failed ? qsTr("Generation failed")
                         : card.done ? [card.info.label || card.info.model || "",
                                        (card.info.width && card.info.height) ? (card.info.width + "×" + card.info.height) : "",
@@ -61,8 +81,25 @@ Rectangle {
                         : (card.info.stage || qsTr("Generating…"))
                     font: Theme.smallFont
                     opacity: 0.7
-                    wrapMode: Text.Wrap
+                    wrapMode: TextEdit.Wrap
                     Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            imageTextMenu.target = parent
+                            imageTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
             }
         }
@@ -76,12 +113,30 @@ Rectangle {
             indeterminate: Number(card.info.progress || 0) < 0.05
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "imageCardError"
             visible: card.failed && !!(card.info.error)
             text: card.info.error || ""
-            wrapMode: Text.Wrap
+            wrapMode: TextEdit.Wrap
             color: Kirigami.Theme.negativeTextColor
             Layout.fillWidth: true
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    imageTextMenu.target = parent
+                    imageTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         Image {
@@ -128,5 +183,72 @@ Rectangle {
         defaultSuffix: "png"
         currentFile: "file://" + (card.info.path ? String(card.info.path).split("/").pop() : "image.png")
         onAccepted: backend.saveFileAs(card.info.path, selectedFile)
+    }
+
+    // Right-click menu for the selectable text blocks (same look as the chat message menu).
+    QQC2.Menu {
+        id: imageTextMenu
+        objectName: "imageTextMenu"
+        property var target: null
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 6
+        bottomPadding: 6
+        background: Panel { kind: "menu"; implicitWidth: 160 }
+        QQC2.MenuItem {
+            id: imageCopyItem
+            objectName: "imageCopyItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Copy")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: imageCopyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : imageCopyItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: imageCopyItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = imageTextMenu.target
+                if (!t) return
+                if (t.selectedText.length > 0) {
+                    t.copy()
+                } else {
+                    t.selectAll()
+                    t.copy()
+                    t.deselect()
+                }
+            }
+        }
+        QQC2.MenuItem {
+            id: imageSelectAllItem
+            objectName: "imageSelectAllItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Select All")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: imageSelectAllItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : imageSelectAllItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: imageSelectAllItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = imageTextMenu.target
+                if (!t) return
+                t.forceActiveFocus()
+                t.selectAll()
+            }
+        }
     }
 }

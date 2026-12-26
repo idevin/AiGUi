@@ -74,16 +74,34 @@ Rectangle {
                 spacing: 0
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                QQC2.Label {
+                TextEdit {
                     objectName: "musicCardTitle"
                     text: card.done ? card.fileName : (card.info.title || card.info.prompt || qsTr("Music"))
                     font.weight: Font.DemiBold
+                    color: Kirigami.Theme.textColor
                     // The title can be a long multi-line prompt while generating: wrap it inside the card.
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            musicTextMenu.target = parent
+                            musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
-                QQC2.Label {
+                TextEdit {
                     objectName: "musicCardStatus"
                     text: card.failed ? qsTr("Music generation failed")
                         : card.stopped ? qsTr("Stopped")
@@ -97,9 +115,26 @@ Rectangle {
                         : (card.info.stage || qsTr("Generating music…"))
                     font: Theme.smallFont
                     opacity: 0.7
-                    wrapMode: Text.Wrap
+                    wrapMode: TextEdit.Wrap
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    persistentSelection: true
+                    activeFocusOnPress: true
+                    padding: 0
+                    textFormat: TextEdit.PlainText
+                    selectionColor: Theme.accent
+                    selectedTextColor: "#ffffff"
+                    HoverHandler { cursorShape: Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (eventPoint) => {
+                            musicTextMenu.target = parent
+                            musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                        }
+                    }
                 }
             }
         }
@@ -148,13 +183,31 @@ Rectangle {
             }
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "musicCardError"
             visible: card.failed && !!(card.info.error)
             text: card.info.error || ""
-            wrapMode: Text.Wrap
+            wrapMode: TextEdit.Wrap
             color: Kirigami.Theme.negativeTextColor
             Layout.fillWidth: true
             Layout.minimumWidth: 0
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    musicTextMenu.target = parent
+                    musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         ColumnLayout {
@@ -175,36 +228,90 @@ Rectangle {
                     onClicked: promptInfo.expanded = !promptInfo.expanded
                 }
             }
-            QQC2.Label {
+            TextEdit {
                 objectName: "musicEnhancedPrompt"
                 visible: promptInfo.expanded
                 text: card.info.enhancedPrompt || card.info.sentPrompt || ""
                 font: Theme.smallFont
                 opacity: 0.8
-                wrapMode: Text.Wrap
+                wrapMode: TextEdit.Wrap
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint) => {
+                        musicTextMenu.target = parent
+                        musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                    }
+                }
             }
-            QQC2.Label {
+            TextEdit {
+                objectName: "musicOriginalPrompt"
                 visible: promptInfo.expanded && !!card.info.enhanced && !!(card.info.originalPrompt)
                          && card.info.originalPrompt !== card.info.enhancedPrompt
                 text: qsTr("Original: %1").arg(card.info.originalPrompt || "")
                 font: Theme.smallFont
                 opacity: 0.5
-                wrapMode: Text.Wrap
+                wrapMode: TextEdit.Wrap
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint) => {
+                        musicTextMenu.target = parent
+                        musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                    }
+                }
             }
         }
 
-        QQC2.Label {
+        TextEdit {
+            objectName: "musicCardPath"
             visible: card.done
             text: card.info.path || ""
             font: Theme.smallFont
             opacity: 0.5
-            elide: Text.ElideMiddle
+            wrapMode: TextEdit.NoWrap
             Layout.fillWidth: true
             Layout.minimumWidth: 0
+            clip: contentWidth > width
+            readOnly: true
+            selectByMouse: true
+            selectByKeyboard: true
+            persistentSelection: true
+            activeFocusOnPress: true
+            padding: 0
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#ffffff"
+            HoverHandler { cursorShape: Qt.IBeamCursor }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: (eventPoint) => {
+                    musicTextMenu.target = parent
+                    musicTextMenu.popup(parent, eventPoint.position.x, eventPoint.position.y)
+                }
+            }
         }
 
         RowLayout {
@@ -237,5 +344,72 @@ Rectangle {
         defaultSuffix: wav ? "wav" : "mp3"
         currentFile: "file://" + (card.fileName || "music.mp3")
         onAccepted: backend.saveAudioAs(card.info.path, selectedFile, wav ? "wav" : "mp3")
+    }
+
+    // Right-click menu for the selectable text blocks (same look as the chat message menu).
+    QQC2.Menu {
+        id: musicTextMenu
+        objectName: "musicTextMenu"
+        property var target: null
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 6
+        bottomPadding: 6
+        background: Panel { kind: "menu"; implicitWidth: 160 }
+        QQC2.MenuItem {
+            id: musicCopyItem
+            objectName: "musicCopyItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Copy")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: musicCopyItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : musicCopyItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: musicCopyItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = musicTextMenu.target
+                if (!t) return
+                if (t.selectedText.length > 0) {
+                    t.copy()
+                } else {
+                    t.selectAll()
+                    t.copy()
+                    t.deselect()
+                }
+            }
+        }
+        QQC2.MenuItem {
+            id: musicSelectAllItem
+            objectName: "musicSelectAllItem"
+            leftPadding: 10
+            rightPadding: 12
+            text: qsTr("Select All")
+            hoverEnabled: true
+            background: Rectangle {
+                radius: 8
+                color: musicSelectAllItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                     : musicSelectAllItem.hovered ? Theme.popupHover : "transparent"
+            }
+            contentItem: QQC2.Label {
+                text: musicSelectAllItem.text
+                color: Theme.popupText
+                leftPadding: 4
+                verticalAlignment: Text.AlignVCenter
+            }
+            onTriggered: {
+                const t = musicTextMenu.target
+                if (!t) return
+                t.forceActiveFocus()
+                t.selectAll()
+            }
+        }
     }
 }
