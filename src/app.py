@@ -29,6 +29,7 @@ import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
 import music_gen as mg  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
+import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import task_state  # noqa: E402
@@ -433,6 +434,7 @@ class Worker(QObject):
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
     indexDone = Signal(str, object)
     indexFailed = Signal(str, str)
+    topicDone = Signal(str, str)  # chat id, generated topic ("" on failure)
 
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
@@ -931,6 +933,9 @@ class Backend(QObject):
         self._enhance_token = 0
         self._enhance_notes = {}  # chat id -> last enhancement error shown in that chat
         self._reverts = {}  # chat id -> pe.RevertState
+        # Auto topic: chat id -> fallback title shown until the generated topic arrives.
+        self._topic_pending = {}
+        self.worker.topicDone.connect(self._on_topic_done)
         self._video_downloader = vg.Downloader(on_change=lambda snap: self.worker.videoDownload.emit(snap))
         self._image_model = "flux-schnell"
         self._image_size = "1024"
@@ -2141,15 +2146,103 @@ class Backend(QObject):
             msgs.append(d)
         self._chat["messages"] = msgs
         self._chat["updated"] = time.time()
+        topic_start = None
         if not self._chat.get("title"):
-            first = next((m["content"] for m in msgs if m["role"] == "user" and m["content"]), "") or \
-                next(("🎵 " + m["card"].get("file", "") for m in msgs if m.get("kind") == "audio"), "")
+            first = self._topic_source(msgs)
             t = " ".join(first.split())
             self._chat["title"] = (t[:48] + "…") if len(t) > 48 else t
+            if self._chat["title"]:
+                topic_start = (self._chat["id"], first, self._chat["title"])
         path = CHATS / f"{self._chat['id']}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._chat, ensure_ascii=False, indent=1))
         tmp.replace(path)
+        self._load_index()
+        if topic_start is not None:
+            self._maybe_start_topic(*topic_start)
+
+    @staticmethod
+    def _topic_source(msgs):
+        """Text the fallback title and the auto topic are based on: first user text, else attachment name."""
+        first = next((m["content"] for m in msgs if m["role"] == "user" and m["content"]), "")
+        if first:
+            return first
+        first = next(("🎵 " + m["card"].get("file", "") for m in msgs
+                      if m.get("kind") == "audio" and (m.get("card") or {}).get("file")), "")
+        if first:
+            return first
+        for m in msgs:
+            card = m.get("card") or {}
+            if m.get("kind") == "file" and card.get("file"):
+                return card["file"]
+            if m.get("kind") == "folder" and card.get("folder"):
+                return card["folder"]
+        return ""
+
+    @staticmethod
+    def _topic_generation_enabled():
+        if os.environ.get("AIGUI_NO_CHAT_TOPIC") == "1":
+            return False
+        # Unit tests stay offline unless a test opts in and mocks the generator.
+        if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("AIGUI_TEST_CHAT_TOPIC") != "1":
+            return False
+        return True
+
+    def _maybe_start_topic(self, cid, source, fallback):
+        """First request of a chat: ask local Ollama for a short topic in the background."""
+        if not cid or cid in self._deleted_ids or not self._topic_generation_enabled():
+            return
+        if cid in self._topic_pending:
+            return
+        self._topic_pending[cid] = fallback
+        model = ct.pick_model(self._current_model, list(self._models or []))
+        w = self.worker
+
+        def job():
+            topic = ""
+            try:
+                topic = ct.generate(source, model)
+            except Exception:
+                topic = ""
+            try:
+                w.topicDone.emit(cid, topic or "")
+            except RuntimeError:
+                pass  # shutting down
+        threading.Thread(target=job, daemon=True, name="chat-topic").start()
+
+    def _live_chat_dict(self, cid):
+        if self._chat and self._chat.get("id") == cid:
+            return self._chat
+        sess = self._bg.get(cid)
+        if sess is not None:
+            return sess.get("chat")
+        return None
+
+    def _on_topic_done(self, cid, topic):
+        fallback = self._topic_pending.pop(cid, None)
+        topic = (topic or "").strip()
+        if fallback is None or not topic:
+            return
+        if cid in self._deleted_ids:
+            return  # deleted, or staged for deletion (Undo pending)
+        path = CHATS / f"{cid}.json"
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            return  # chat file is gone
+        live = self._live_chat_dict(cid)
+        current = (live.get("title") if live is not None else data.get("title")) or ""
+        if current != fallback:
+            return  # renamed (or otherwise changed) while the topic was generated
+        if live is not None:
+            live["title"] = topic
+        data["title"] = topic
+        try:
+            tmp = path.with_suffix(".topic.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+            tmp.replace(path)
+        except Exception:
+            return
         self._load_index()
 
     # ---------- ollama ----------
