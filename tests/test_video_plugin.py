@@ -210,6 +210,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_nodes_exist_in_comfyui(self):
         import urllib.request
+        if os.environ.get("AIGUI_TEST_LIVE_COMFY") != "1":
+            self.skipTest("live ComfyUI check is opt-in (AIGUI_TEST_LIVE_COMFY=1); tests stay off 127.0.0.1:8188")
         try:
             info = json.loads(urllib.request.urlopen("http://127.0.0.1:8188/object_info", timeout=5).read())
         except Exception:

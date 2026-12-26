@@ -444,6 +444,7 @@ def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denois
         denoise = float(denoise)
     else:
         latent = None
+        denoise = 1.0  # text-to-video starts from an empty latent: denoise must be full
     wf["5"] = {"class_type": "WanImageToVideo", "inputs": {
         "positive": ["3", 0], "negative": ["4", 0], "vae": ["12", 0],
         "width": w, "height": h, "length": length, "batch_size": 1}}
@@ -639,7 +640,10 @@ def _wait_video(base, prompt_id, client_id, steps, on_progress, cancel, timeout=
             entry = hist[prompt_id]
             status = entry.get("status") or {}
             if status.get("status_str") == "error":
-                raise VideoError(ig._format_status_error(status.get("messages") or []) or "ComfyUI job failed")
+                msgs = status.get("messages") or []
+                if ig.status_interrupted(msgs) and cancel is not None and cancel.is_set():
+                    raise VideoCancelled("cancelled")
+                raise VideoError(ig._format_status_error(msgs) or "ComfyUI job failed")
             meta = _first_video(entry.get("outputs") or {})
             if meta:
                 return meta

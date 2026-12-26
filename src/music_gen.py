@@ -693,7 +693,10 @@ def _wait_audio(base, prompt_id, client_id, steps, on_progress, cancel, timeout=
             entry = hist[prompt_id]
             status = entry.get("status") or {}
             if status.get("status_str") == "error":
-                raise MusicError(ig._format_status_error(status.get("messages") or []) or "ComfyUI job failed")
+                msgs = status.get("messages") or []
+                if ig.status_interrupted(msgs) and cancel is not None and cancel.is_set():
+                    raise MusicCancelled("cancelled")
+                raise MusicError(ig._format_status_error(msgs) or "ComfyUI job failed")
             meta = _first_audio(entry.get("outputs") or {})
             if meta:
                 return meta

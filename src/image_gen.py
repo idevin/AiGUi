@@ -15,7 +15,43 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-DEFAULT_URL = os.environ.get("OLLAMA_KDE_COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+LIVE_COMFY_URL = "http://127.0.0.1:8188"
+# Where unit tests are pointed instead, so they can never reach (or interrupt) a real ComfyUI.
+TEST_COMFY_URL = "http://127.0.0.1:1"
+
+
+def _running_under_tests():
+    """True when this process is a unittest run (python -m unittest, or a tests/test_*.py script)."""
+    if "unittest" not in sys.modules and "unittest.case" not in sys.modules:
+        return False
+    argv0 = sys.argv[0] if sys.argv else ""
+    norm = argv0.replace("\\", "/")
+    name = os.path.basename(norm)
+    if name == "unittest" or (name == "__main__.py" and "/unittest/" in norm):
+        return True
+    # "python -m unittest ..." reports argv[0] as "<exe> -m unittest".
+    if norm.endswith(" -m unittest"):
+        return True
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    if spec is not None and (getattr(spec, "name", "") or "").split(".")[0] == "unittest":
+        return True
+    if name.startswith("test_") and name.endswith(".py"):
+        return True
+    return bool(argv0) and os.path.basename(os.path.dirname(os.path.abspath(argv0))) == "tests"
+
+
+def _default_comfy_url():
+    url = os.environ.get("OLLAMA_KDE_COMFY_URL")
+    if url:
+        return url.rstrip("/")
+    if _running_under_tests():
+        # Export it too, so subprocesses started by the tests inherit the isolation.
+        os.environ["OLLAMA_KDE_COMFY_URL"] = TEST_COMFY_URL
+        return TEST_COMFY_URL
+    return LIVE_COMFY_URL
+
+
+DEFAULT_URL = _default_comfy_url()
 OLLAMA_URL = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
 
 FLUX_UNET = "flux1-schnell-Q4_K_S.gguf"
@@ -360,6 +396,8 @@ def _wait_history(base, prompt_id, client_id, steps, on_progress, cancel):
             status = (entry.get("status") or {})
             if status.get("status_str") == "error" or status.get("completed") is False and status.get("messages"):
                 msgs = status.get("messages") or []
+                if status_interrupted(msgs) and cancel is not None and cancel.is_set():
+                    raise ComfyError("cancelled")
                 raise ComfyError(_format_status_error(msgs) or "ComfyUI job failed")
             outputs = entry.get("outputs") or {}
             meta = _first_image(outputs)
@@ -368,13 +406,35 @@ def _wait_history(base, prompt_id, client_id, steps, on_progress, cancel):
     raise ComfyError("Timed out waiting for ComfyUI")
 
 
+def _status_messages(messages):
+    """Yield (kind, data) for ComfyUI history status messages (["kind", {...}] or {"type": ...})."""
+    for m in messages or []:
+        if isinstance(m, (list, tuple)) and m:
+            yield m[0], (m[1] if len(m) >= 2 and isinstance(m[1], dict) else {})
+        elif isinstance(m, dict):
+            d = m.get("data")
+            yield m.get("type"), (d if isinstance(d, dict) else {})
+
+
+def status_interrupted(messages):
+    """True when the ComfyUI history says the job was interrupted (Stop / POST /interrupt)."""
+    return any(kind == "execution_interrupted" for kind, _ in _status_messages(messages))
+
+
 def _format_status_error(messages):
-    for m in messages:
-        if isinstance(m, (list, tuple)) and len(m) >= 2 and m[0] == "execution_error":
-            d = m[1] if isinstance(m[1], dict) else {}
-            return d.get("exception_message") or str(m[1])
-        if isinstance(m, dict) and m.get("type") == "execution_error":
-            return (m.get("data") or {}).get("exception_message") or str(m)
+    for kind, d in _status_messages(messages):
+        if kind == "execution_error":
+            return d.get("exception_message") or "ComfyUI execution error"
+        if kind == "execution_interrupted":
+            node = d.get("node_type") or ""
+            node_id = d.get("node_id")
+            if node and node_id not in (None, ""):
+                return "ComfyUI job was interrupted at node %s (%s)" % (node, node_id)
+            if node:
+                return "ComfyUI job was interrupted at node %s" % node
+            if node_id not in (None, ""):
+                return "ComfyUI job was interrupted at node %s" % node_id
+            return "ComfyUI job was interrupted"
     return ""
 
 
