@@ -839,6 +839,7 @@ class Backend(QObject):
     errorOccurred = Signal(str)
     noticeOccurred = Signal(str)
     streamUpdated = Signal(str)       # reply text delta (for tests)
+    chatTokenPulse = Signal(str, int)  # chat id, streamed response characters in this chunk
     replyFinished = Signal(str, str)  # (answer, error)
     transcribeChanged = Signal()
     planRunningChanged = Signal()
@@ -2443,6 +2444,14 @@ class Backend(QObject):
             return ""
         return ent[1]
 
+    def _pulse_stream_tokens(self, before):
+        """Tell the sidebar that response tokens (content or thinking) arrived for the active chat."""
+        added = (len(self._content) - before[0]) + (len(self._thinking) - before[1])
+        if added > 0:
+            cid = self._active_cid()
+            if cid:
+                self.chatTokenPulse.emit(cid, int(added))
+
     def _on_ready(self):
         r = self.sender()
         cid = self._reply_route(r)
@@ -2455,7 +2464,9 @@ class Backend(QObject):
         if r is not self._reply:
             return
         self._buf += bytes(r.readAll())
+        before = (len(self._content), len(self._thinking))
         delta = self._parse_lines()
+        self._pulse_stream_tokens(before)
         if self._content or self._thinking:
             self._set_waiting(False)
             if not self.render_timer.isActive():
@@ -2552,7 +2563,9 @@ class Backend(QObject):
         if r is not self._reply:
             return
         self._buf += bytes(r.readAll())
+        before = (len(self._content), len(self._thinking))
         delta = self._parse_lines(final=True)
+        self._pulse_stream_tokens(before)
         if delta:
             self.streamUpdated.emit(delta)
         err = ""
@@ -4753,6 +4766,9 @@ class Backend(QObject):
                                     ckpt["job"] = ji
                                     ckpt["chunks"].append(piece)
                                 save_ck()
+                                cid = self._chat_of_uid(uid)
+                                if cid and piece:
+                                    self.chatTokenPulse.emit(cid, len(piece))
                             outputs.append(plug_translator.translate_long(
                                 j["text"], lang, model, progress=prog_text, cancelled=cancel.is_set,
                                 instructions=instructions, cancel=cancel, on_wait=wait_text,
@@ -4803,6 +4819,9 @@ class Backend(QObject):
                                 ckpt["job"] = ji
                                 ckpt["chunks"].append(piece)
                             save_ck()
+                            cid = self._chat_of_uid(uid)
+                            if cid and piece:
+                                self.chatTokenPulse.emit(cid, len(piece))
                         translated = plug_translator.translate_long(
                             content, lang, model, progress=prog_file, cancelled=cancel.is_set,
                             instructions=instructions, cancel=cancel, on_wait=wait_file,

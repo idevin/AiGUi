@@ -14,6 +14,51 @@ Rectangle {
     property string previewMenuChatId: ""
     function openSettings() { settingsPopup.open() }
 
+    // Random wave profile per chat id, generated once with Math.random() and kept for the
+    // lifetime of the sidebar, so every chat block gets its own wave shape and motion.
+    property var waveProfiles: ({})
+
+    function _rand(a, b) { return a + Math.random() * (b - a) }
+
+    function _profileDistance(a, b) {
+        return Math.abs(a.freq1 - b.freq1) + Math.abs(a.freq2 - b.freq2) * 0.5
+             + Math.abs(a.phase0 - b.phase0) / Math.PI + Math.abs(a.speed - b.speed) * 0.3
+    }
+
+    function waveProfile(cid) {
+        cid = String(cid || "")
+        const have = waveProfiles[cid]
+        if (have)
+            return have
+        let p = null
+        for (let attempt = 0; attempt < 8; attempt++) {
+            p = {
+                "phase0": Math.random() * Math.PI * 2,
+                "phase2": Math.random() * Math.PI * 2,
+                "freq1": _rand(1.2, 2.2),
+                "freq2": _rand(2.4, 3.8),
+                "weight2": _rand(0.15, 0.45),
+                "speed": _rand(2.8, 5.6) * (Math.random() < 0.5 ? 1 : -1),
+                "harmSpeed": _rand(0.6, 1.6),
+                "ampScale": _rand(0.78, 1.0),
+                "envDepth": _rand(0.04, 0.18),
+                "envPhase": Math.random() * Math.PI * 2,
+                "pulseFreq": _rand(2.6, 4.4)
+            }
+            let clash = false
+            for (const k in waveProfiles) {
+                if (_profileDistance(p, waveProfiles[k]) < 0.35)
+                    clash = true
+            }
+            if (!clash)
+                break
+        }
+        const next = Object.assign({}, waveProfiles)
+        next[cid] = p
+        waveProfiles = next
+        return p
+    }
+
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
     // Red accent instead of the desktop scheme's blue focus/highlight.
@@ -220,46 +265,22 @@ Rectangle {
                                 }
                             }
                             // Thin undulating crimson wave shown while this chat has a process running.
-                            Canvas {
+                            // Each chat has its own random wave; streamed response tokens modulate it.
+                            BusyWave {
                                 id: busyWave
-                                objectName: "chatBusyIndicator"
+                                chatId: del.rowType === "chat" ? String(del.modelData.id || "") : ""
+                                active: del.isBusy && del.visible
                                 visible: del.isBusy
                                 Layout.preferredWidth: 24
                                 Layout.preferredHeight: 14
                                 Layout.alignment: Qt.AlignVCenter
                                 Layout.rightMargin: 2
-                                antialiasing: true
-                                property real phase: 0
-                                onPhaseChanged: requestPaint()
-                                onVisibleChanged: requestPaint()
-                                onPaint: {
-                                    const ctx = getContext("2d")
-                                    ctx.reset()
-                                    if (!visible)
-                                        return
-                                    ctx.strokeStyle = "#E04050"
-                                    ctx.lineWidth = 1.5
-                                    ctx.lineCap = "round"
-                                    ctx.lineJoin = "round"
-                                    const mid = height / 2
-                                    const amp = height / 2 - 1.5
-                                    ctx.beginPath()
-                                    for (let x = 0; x <= width; x += 1) {
-                                        const y = mid + Math.sin((x / width) * Math.PI * 3 + phase) * amp
-                                        if (x === 0)
-                                            ctx.moveTo(x + 0.75, y)
-                                        else
-                                            ctx.lineTo(x, y)
-                                    }
-                                    ctx.stroke()
+                                function loadProfile() {
+                                    if (chatId)
+                                        profile = sidebar.waveProfile(chatId)
                                 }
-                                NumberAnimation on phase {
-                                    running: del.isBusy && del.visible
-                                    from: 0
-                                    to: Math.PI * 2
-                                    duration: 1500
-                                    loops: Animation.Infinite
-                                }
+                                Component.onCompleted: loadProfile()
+                                onChatIdChanged: loadProfile()
                             }
                             QQC2.ToolButton {
                                 id: moreBtn
