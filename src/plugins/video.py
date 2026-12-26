@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 import video_gen as vg
+import skill_context as sctx
 
 from . import Plugin
 
@@ -125,7 +126,7 @@ def is_edit_request(text, has_video):
 
 def video_route(text, has_video=False, has_image=False):
     """Which Video skill mode a chat turn asks for: 't2v', 'i2v', 'v2v', 'edit', or '' for none."""
-    t = (text or "").strip()
+    t = sctx.fix_skill_typos(text or "").strip()
     if not t:
         return ""
     if re.match(r"^\s*/video\b", t, re.I):
@@ -154,7 +155,11 @@ def video_route(text, has_video=False, has_image=False):
                 return ""
         return "i2v"
     if _TEXT_TASK_RE.search(t) and not re.search(r"\b(?:сгенерируй\w*|сгенери|сгенерить|сгенерь|generate|render|отрендери\w*)\b", t, re.I):
-        return ""
+        # "сделай видео по сценарию выше": asking for the video itself, not for a written script.
+        wants_video = GEN_RE.search(t) and not re.search(
+            r"\b(?:напиши|написать|сочини|придумай|расскажи|опиши|объясни|write|describe|explain|tell)\b", t, re.I)
+        if not wants_video:
+            return ""
     if GEN_RE.search(t):
         return "t2v"
     # "добавь в видео кота", "edit the clip": an edit verb aimed at a video, even if none is attached yet.

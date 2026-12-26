@@ -4,12 +4,13 @@ from __future__ import annotations
 import re
 
 import music_gen as mg
+import skill_context as sctx
 
 from . import Plugin
 
 _MUSIC_WORD = (r"(?:music|song|songs|track|tracks|remix|beat|melody|tune|instrumental|lofi|lo-fi|soundtrack|"
                r"музык\w*|песн\w*|трек\w*|ремикс\w*|бит\b|биты|мелоди\w*|минус\w*|саундтрек\w*|инструментал\w*)")
-_MAKE = (r"(?:generate|make|create|compose|produce|write|remix|сгенерируй|сгенери|сделай|создай|создать|сочини|"
+_MAKE = (r"(?:generate|make|create|compose|produce|write|remix|сгенерируй|сгенери|сгенерь|сделай|создай|создать|сочини|"
          r"напиши|сводить|сведи|переделай|переделать|заремиксуй)")
 
 GEN_RE = re.compile(
@@ -41,7 +42,7 @@ def is_effect_request(text, has_audio):
 
 
 def is_music_request(text, has_audio=False):
-    t = text or ""
+    t = sctx.fix_skill_typos(text or "")
     if ANALYSIS_RE.search(t) and not re.search(r"remix|ремикс", t, re.I):
         return False
     if t.strip().lower().startswith("/music"):

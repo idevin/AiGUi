@@ -578,7 +578,8 @@ def dedupe_tags(text, max_words=60):
     return ", ".join(out)
 
 
-def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, timeout=None, cancel=None):
+def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, timeout=None, cancel=None,
+                   context=""):
     """Ask the local chat model for an English music-model prompt. Returns (prompt, enhanced).
 
     The model rewrites the request into English musical tags (genre, tempo, mood, instruments,
@@ -593,6 +594,9 @@ def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, t
     style_label = (STYLES.get(style) or STYLES["default"])["label"]
     mode_label = "audio-to-audio remix of an attached track" if mode == "remix" else "text-to-music (new track)"
     user = "Mode: " + mode_label + "\nStyle preset: " + style_label + "\nUser request: " + prompt
+    if context:
+        user = ("Mode: " + mode_label + "\nStyle preset: " + style_label + "\n" + context
+                + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it).")
     messages = [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]
 
     def clean(raw):

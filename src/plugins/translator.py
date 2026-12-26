@@ -289,6 +289,13 @@ def parse_request(message):
     msg = (message or "").strip()
     if not msg:
         return None
+    try:
+        import skill_context as sctx
+        fixed = msg if _VERB_RE.search(msg) else sctx.fix_skill_typos(msg, translate=True)
+        if fixed != msg and _VERB_RE.search(fixed):
+            msg = fixed
+    except Exception:
+        pass
     verb = _VERB_RE.search(msg)
     if not verb:
         return None

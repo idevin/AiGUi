@@ -525,7 +525,8 @@ ENHANCE_SYSTEM = (
 )
 
 
-def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None):
+def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None,
+                   context=""):
     """Ask the local chat model to expand the request into an English video prompt.
 
     Returns (prompt, enhanced). The model does the rewriting: the request is translated into
@@ -542,6 +543,9 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
     mode_label = {"t2v": "text-to-video", "i2v": "image-to-video (animate the attached image)",
                   "v2v": "video-to-video restyling of the attached video"}.get(mode, "text-to-video")
     user = "Mode: " + mode_label + "\nStyle preset: " + style_label + "\nUser request: " + prompt
+    if context:
+        user = ("Mode: " + mode_label + "\nStyle preset: " + style_label + "\n" + context
+                + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it).")
     messages = [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]
 
     def clean(raw):

@@ -33,6 +33,7 @@ import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import task_state  # noqa: E402
+import skill_context as sctx  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
@@ -1263,6 +1264,7 @@ class Backend(QObject):
         steps = int(t.get("steps") or self._image_steps)
         refine = bool(t.get("refine"))
         chat_model = t.get("chat_model") or self._current_model
+        image_ctx = t.get("context") or ""
         w = self.worker
 
         def job():
@@ -1270,7 +1272,7 @@ class Backend(QObject):
                 used = prompt
                 if refine:
                     w.progress.emit(uid, 0.02, "Refining the prompt")
-                    used, ok = ig.refine_prompt(prompt, chat_model)
+                    used, ok = ig.refine_prompt(prompt, chat_model, context=image_ctx)
                     if cancel.is_set():
                         raise ig.ComfyError("cancelled")
                 res = ig.generate(used, dest, model=model_id, size=size, steps=steps,
@@ -2376,6 +2378,22 @@ class Backend(QObject):
                     note += ", indexing"
                 note += "]"
                 hist.append({"role": "user", "content": note})
+                continue
+            if kind in ("video", "image", "music") and m.get("msgRole") == "assistant":
+                c = m.get("card") or {}
+                state = c.get("state") or ""
+                p = c.get("originalPrompt") or c.get("prompt") or ""
+                note = f"[Generated {kind} ({state or 'unknown'})"
+                if c.get("modeLabel"):
+                    note += f", {c['modeLabel']}"
+                note += f": {p}"
+                used = c.get("enhancedPrompt") or ""
+                if used and used != p:
+                    note += f" | prompt used: {used}"
+                if state == "done" and c.get("path"):
+                    note += f" | file: {c['path']}"
+                note += "]"
+                hist.append({"role": "assistant", "content": note})
                 continue
             if m["msgRole"] not in ("user", "assistant") or m.get("errorText"):
                 continue
@@ -3664,6 +3682,15 @@ class Backend(QObject):
             self.imageGenChanged.emit()
 
     @Slot(str)
+    def _image_context(self, prompt):
+        """Prior context of this chat for the Image prompt refiner, plus uploaded reference photos
+        the request points to (described by name; the image model itself is text-to-image)."""
+        try:
+            sel = sctx.select_references(self.msgs.items, prompt, want=("image",))
+            return self._skill_context(prompt, sel if sel["source"] else None)
+        except Exception:
+            return ""
+
     def generateImage(self, prompt):
         prompt = (prompt or "").strip()
         if self._busy or not prompt:
@@ -3694,6 +3721,7 @@ class Backend(QObject):
         self.msgs.append({"msgRole": "assistant", "kind": "image", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True,
                           "modelName": card["label"]})
+        image_ctx = self._image_context(prompt)
         self._persist()
         self._set_busy(True)
         cancel = threading.Event()
@@ -3703,7 +3731,7 @@ class Backend(QObject):
         chat_model = self._current_model
         self._task_put({"id": f"image-{uid}", "type": "image", "chat_id": self._active_cid(), "uid": uid,
                         "prompt": prompt, "model": model_id, "size": size, "steps": steps,
-                        "refine": bool(refine), "chat_model": chat_model})
+                        "refine": bool(refine), "chat_model": chat_model, "context": image_ctx})
         w = self.worker
 
         def job():
@@ -3711,7 +3739,7 @@ class Backend(QObject):
                 used = prompt
                 if refine:
                     w.progress.emit(uid, 0.02, "Refining the prompt")
-                    used, ok = ig.refine_prompt(prompt, chat_model)
+                    used, ok = ig.refine_prompt(prompt, chat_model, context=image_ctx)
                     if ok:
                         i, c = self._card(uid)
                         if c is not None:
@@ -3885,36 +3913,44 @@ class Backend(QObject):
             self._video_downloader.start(self._video_model())
 
     def _turn_attachments(self):
-        items = self.msgs.items
-        end = len(items) - 1
-        start = end
-        while start > 0:
-            m = items[start - 1]
-            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
-                start -= 1
-            else:
-                break
-        images, videos, audios = [], [], []
-        for m in items[start:end]:
-            c = m.get("card") or {}
-            if (m.get("kind") or "") == "file" and c.get("path"):
-                if c.get("fileKind") == "image":
-                    images.append(c["path"])
-                elif c.get("fileKind") == "video":
-                    videos.append(c["path"])
-            elif (m.get("kind") or "") == "audio" and c.get("path"):
-                audios.append(c["path"])
-            elif (m.get("kind") or "") == "file" and c.get("path") and c.get("fileKind") == "audio":
-                audios.append(c["path"])
+        current, _earlier = sctx.split_attachments(self.msgs.items)
+        images = [e["path"] for e in current if e["type"] == "image"]
+        videos = [e["path"] for e in current if e["type"] == "video"]
+        audios = [e["path"] for e in current if e["type"] == "audio"]
         return images, videos, audios
+
+    def _skill_context(self, text, sel=None):
+        """Prior context of THIS chat for a skill prompt enhancer (follow-ups only) + reference note."""
+        ctx = sctx.recent_context(self.msgs.items, text)
+        note = sctx.refs_note(sel) if sel else ""
+        parts = []
+        if ctx:
+            parts.append(sctx.CONTEXT_INSTRUCTION + "Prior context:\n" + ctx)
+        if note:
+            parts.append(note)
+        return "\n\n".join(parts)
 
     def _maybe_video_turn(self, text):
         if not self._plugins.enabled("video"):
             return False
         images, videos, audios = self._turn_attachments()
+        sel = None
+        if not images and not videos:
+            sel = sctx.select_references(self.msgs.items, sctx.fix_skill_typos(text), want=("image", "video"))
+            if sel["source"]:
+                images, videos = list(sel["images"]), list(sel["videos"])
         route = plug_video.video_route(text, has_video=bool(videos), has_image=bool(images))
         if not route:
             return False
+        text = sctx.fix_skill_typos(text)
+        ref_image = images[0] if images else ""
+        if route == "i2v" and len(images) > 1:
+            sheet = sctx.make_reference_sheet(images, IMAGES / ("refs-" + uuid.uuid4().hex[:10] + ".png"))
+            ref_image = sheet or ref_image
+        if sel is None:
+            cur, _e = sctx.split_attachments(self.msgs.items)
+            sel = {"refs": [e for e in cur if e["type"] in ("image", "video")], "source": "current"}
+        skill_ctx = self._skill_context(text, sel if images else None)
         p = self._plugins.get("video")
         model = self._video_model()
         # No Style setting any more: the style comes only from the prompt text (and the prompt enhancer).
@@ -3931,8 +3967,9 @@ class Backend(QObject):
         job = {"model": model, "style": style, "seconds": seconds, "strength": strength,
                "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
                "chat_model": self._current_model,
-               "prompt": plug_video.clean_prompt(text), "image": images[0] if images else "",
-               "video": videos[-1] if videos else "", "edit": None,
+               "prompt": plug_video.clean_prompt(text), "image": ref_image,
+               "video": videos[-1] if videos else "", "edit": None, "context": skill_ctx,
+               "reference_images": list(images),
                "extra_videos": videos[:-1] if len(videos) > 1 else [],
                "audio": audios[-1] if audios else ""}
         job["kind"] = route
@@ -4014,7 +4051,8 @@ class Backend(QObject):
                     if job.get("enhance") and job.get("chat_model"):
                         prog(0.01, "Enhancing the prompt…")
                         used, enhanced = vg.enhance_prompt(job["prompt"], job["style"], job["chat_model"],
-                                                           mode=job["kind"], cancel=cancel)
+                                                           mode=job["kind"], cancel=cancel,
+                                                           context=job.get("context") or "")
                     prog(0.03, "Generating video…")
                     res = vg.generate(used, dest, model_id=job["model"], style=job["style"],
                                       seconds=job["seconds"], mode=job["kind"], image_path=job["image"],
@@ -4159,31 +4197,29 @@ class Backend(QObject):
             self._music_downloader.start(self._music_model())
 
     def _turn_audio_attachments(self):
-        items = self.msgs.items
-        end = len(items) - 1
-        start = end
-        while start > 0:
-            m = items[start - 1]
-            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
-                start -= 1
-            else:
-                break
-        out = []
-        for m in items[start:end]:
-            c = m.get("card") or {}
-            if (m.get("kind") or "") == "audio" and c.get("path"):
-                out.append(c["path"])
-            elif (m.get("kind") or "") == "file" and c.get("path") and \
-                    Path(c["path"]).suffix.lower() in mg.AUDIO_EXTS:
-                out.append(c["path"])
-        return out
+        current, _earlier = sctx.split_attachments(self.msgs.items)
+        return [e["path"] for e in current if e["type"] == "audio"]
 
     def _maybe_music_turn(self, text):
         if not self._plugins.enabled("music"):
             return False
         audio = self._turn_audio_attachments()
+        msel = None
+        if not audio and (sctx.references_result(text) or sctx.references_file(text)
+                          or re.search(r"remix|ремикс", text, re.I)):
+            msel = sctx.select_references(self.msgs.items, text, want=("audio",))
+            if msel["source"]:
+                audio = list(msel["audios"])
+            elif re.search(r"remix|ремикс", text, re.I):
+                _cur, earlier = sctx.split_attachments(self.msgs.items)
+                tracks = [e for e in earlier if e["type"] == "audio"]
+                if tracks:
+                    audio = [tracks[-1]["path"]]
+                    msel = {"refs": [tracks[-1]], "source": "earlier-" + tracks[-1]["origin"]}
         if not plug_music.is_music_request(text, has_audio=bool(audio)):
             return False
+        text = sctx.fix_skill_typos(text)
+        music_ctx = self._skill_context(text, msel if (msel and audio) else None)
         p = self._plugins.get("music")
         model = self._music_model()
         # No Style setting any more: the style comes only from the prompt (and the prompt enhancer).
@@ -4209,6 +4245,7 @@ class Backend(QObject):
                "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
                "chat_model": self._current_model,
                "prompt": plug_music.clean_prompt(text), "audio": audio[-1] if audio else "",
+               "context": music_ctx,
                "lyrics": plug_music.extract_lyrics(text), "language": plug_music.detect_language(text) or "en",
                "effects": None}
         if audio and plug_music.is_effect_request(text, True) and not re.search(r"remix|ремикс", text, re.I):
@@ -4298,7 +4335,8 @@ class Backend(QObject):
                     if job.get("enhance") and job.get("chat_model"):
                         prog(0.01, "Enhancing the music prompt…")
                         used, enhanced = mg.enhance_prompt(job["prompt"], job["style"], job["chat_model"],
-                                                           mode=job["kind"], cancel=cancel)
+                                                           mode=job["kind"], cancel=cancel,
+                                                           context=job.get("context") or "")
                     prog(0.03, "Remixing the track…" if job["kind"] == "remix" else "Generating music…")
                     res = mg.generate(used, dest, model_id=job["model"], style=job["style"],
                                       seconds=job["seconds"], mode=job["kind"], audio_path=job["audio"],
@@ -4637,18 +4675,21 @@ class Backend(QObject):
 
     # ---------- Translator skill: deterministic routing of chat translation requests ----------
     def _turn_files(self):
-        """Text files attached to the current (latest) user turn."""
+        """Text files attached to the current (latest) user turn (a stopped / empty reply in between
+        does not detach them)."""
         items = self.msgs.items
-        end = len(items) - 1  # the user text just appended
-        start = end
-        while start > 0:
-            m = items[start - 1]
-            if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "audio", "folder", "image"):
-                start -= 1
-            else:
-                break
-        return [m for m in items[start:end] if (m.get("kind") or "") == "file"
-                and (m.get("card") or {}).get("fileKind") == "text"]
+        a = sctx.anchor_index(items)
+        idx = set()
+        j = a - 1
+        while j >= 0 and (sctx._is_attachment(items[j]) or sctx._transparent(items[j])):
+            idx.add(j)
+            j -= 1
+        j = a + 1
+        while j < len(items) and sctx._is_attachment(items[j]):
+            idx.add(j)
+            j += 1
+        return [items[i] for i in sorted(idx) if (items[i].get("kind") or "") == "file"
+                and (items[i].get("card") or {}).get("fileKind") == "text"]
 
     def _previous_message_text(self):
         for m in reversed(self.msgs.items[:-1]):
@@ -4667,6 +4708,10 @@ class Backend(QObject):
             return False
         lang, payload = req
         files = self._turn_files()
+        if not files and sctx.references_file(text):
+            earlier = sctx.earlier_text_files(self.msgs.items)
+            if earlier:
+                files = [earlier[-1]]
         jobs = []
         if files and payload and not re.search(r"[:：\"\u201c\u00ab]", text):
             # with a file attached, leftover words such as "and save as pdf" are not text to translate

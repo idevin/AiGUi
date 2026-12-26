@@ -261,7 +261,7 @@ IMAGE_REFINE_SYSTEM = (
 )
 
 
-def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None):
+def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None, context=""):
     """Rewrite the image request with the local Ollama chat model. Returns (text, used).
 
     The model does the rewriting (translation to English, visual detail, style). The original
@@ -271,7 +271,10 @@ def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None):
     if not prompt or not model:
         return prompt, False
     import prompt_enhancer as pe
-    messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM}, {"role": "user", "content": prompt}]
+    user = prompt
+    if context:
+        user = context + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it)."
+    messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM}, {"role": "user", "content": user}]
 
     def clean(raw):
         text = pe.clean_enhanced(raw, "prompt").strip('"\'` \\n')
