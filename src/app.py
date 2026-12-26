@@ -3126,6 +3126,11 @@ class Backend(QObject):
         if self._image_cancel is not None:
             self._image_cancel.set()
             ig.interrupt()
+            # The image worker may never report back (job not started yet, or still in "Starting").
+            # Mark the card stopped now so Stop always clears the busy state.
+            self._stop_image_cards()
+        else:
+            self._stop_image_cards(only_if_generating=True)
         if self._video_cancel is not None:
             self._video_cancel.set()
             ig.interrupt()
@@ -3667,11 +3672,11 @@ class Backend(QObject):
         cancel = threading.Event()
         self._image_cancel = cancel
         model_id, size, steps = self._image_model, self._image_size, int(self._image_steps)
+        refine = self._image_refine
+        chat_model = self._current_model
         self._task_put({"id": f"image-{uid}", "type": "image", "chat_id": self._active_cid(), "uid": uid,
                         "prompt": prompt, "model": model_id, "size": size, "steps": steps,
                         "refine": bool(refine), "chat_model": chat_model})
-        refine = self._image_refine
-        chat_model = self._current_model
         w = self.worker
 
         def job():
@@ -3701,6 +3706,36 @@ class Backend(QObject):
 
         threading.Thread(target=job, daemon=True, name=f"image-{uid}").start()
 
+
+    def _stop_image_cards(self, only_if_generating=False):
+        """Turn every generating image card in the active chat into Stopped and clear busy."""
+        changed = False
+        for it in list(self.msgs.items):
+            if (it.get("kind") or "") != "image":
+                continue
+            c = dict(it.get("card") or {})
+            if c.get("state") != "generating":
+                continue
+            uid = it.get("uid") or ""
+            c.update(state="stopped", stage="Stopped", error="")
+            if uid:
+                self.msgs.update_uid(uid, card=c)
+                if not self._tasks_closing:
+                    self._task_drop_uid(uid, "image")
+            changed = True
+        if changed or not only_if_generating:
+            if self._image_cancel is not None:
+                self._image_cancel.set()
+            self._image_cancel = None
+            self._set_busy(False)
+            if changed:
+                self._persist()
+        return changed
+
+    def _image_card_stopped(self, uid):
+        i, c = self._card(uid)
+        return c is not None and c.get("state") == "stopped"
+
     def _on_image_done(self, uid, res):
         if self._uid_deleted(uid):
             return
@@ -3711,6 +3746,8 @@ class Backend(QObject):
         return self._on_image_done_here(uid, res)
 
     def _on_image_done_here(self, uid, res):
+        if self._image_card_stopped(uid):
+            return
         self._task_drop_uid(uid, "image")
         self._image_cancel = None
         self._set_busy(False)
@@ -3739,6 +3776,8 @@ class Backend(QObject):
         return self._on_image_failed_here(uid, err)
 
     def _on_image_failed_here(self, uid, err):
+        if self._image_card_stopped(uid):
+            return
         if not self._tasks_closing:
             self._task_drop_uid(uid, "image")
         self._image_cancel = None
@@ -3747,11 +3786,15 @@ class Backend(QObject):
             self._comfy_online = False
             self.imageGenChanged.emit()
         i, c = self._card(uid)
+        cancelled = (err or "").strip().lower() in ("cancelled", "canceled", "stopped")
         if c is not None:
-            c.update(state="error", stage="Failed", error=err or "generation failed")
+            if cancelled:
+                c.update(state="stopped", stage="Stopped", error="")
+            else:
+                c.update(state="error", stage="Failed", error=err or "generation failed")
             self.msgs.update_uid(uid, card=c)
             self._persist()
-        self.imageFinished.emit(uid, err or "generation failed")
+        self.imageFinished.emit(uid, "" if cancelled else (err or "generation failed"))
 
 
     # ---------- video skill ----------
@@ -5356,6 +5399,8 @@ class Backend(QObject):
 
     def _on_progress_here(self, uid, frac, stage):
         i, c = self._card(uid)
+        if c is not None and c.get("state") == "stopped":
+            return
         if c is not None:
             c.update(progress=frac, stage=stage)
             self.msgs.update_uid(uid, card=c)

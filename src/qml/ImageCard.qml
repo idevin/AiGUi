@@ -13,6 +13,7 @@ Rectangle {
 
     readonly property bool busy: info.state === "generating"
     readonly property bool failed: info.state === "error"
+    readonly property bool stopped: info.state === "stopped"
     readonly property bool done: info.state === "done" && !!(info.path || info.url)
 
     implicitHeight: col.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -73,6 +74,7 @@ Rectangle {
                 TextEdit {
                     objectName: "imageCardStatus"
                     text: card.failed ? qsTr("Generation failed")
+                        : card.stopped ? qsTr("Stopped")
                         : card.done ? [card.info.label || card.info.model || "",
                                        (card.info.width && card.info.height) ? (card.info.width + "×" + card.info.height) : "",
                                        card.info.steps ? qsTr("%1 steps").arg(card.info.steps) : "",
@@ -111,6 +113,22 @@ Rectangle {
             to: 1
             value: Number(card.info.progress || 0)
             indeterminate: Number(card.info.progress || 0) < 0.05
+        }
+
+        RowLayout {
+            objectName: "imageCardStopRow"
+            // Shown for the whole generation, from the first "Starting" frame.
+            visible: card.busy
+            Layout.fillWidth: true
+            Item { Layout.fillWidth: true }
+            AnimeIconButton {
+                objectName: "imageCardStop"
+                buttonSize: Math.round(Kirigami.Units.gridUnit * 1.2)
+                glyphScale: 0.62
+                iconSource: (typeof sendStopIconPath !== "undefined") ? sendStopIconPath : ""
+                text: qsTr("Stop")
+                onClicked: backend.stop()
+            }
         }
 
         TextEdit {

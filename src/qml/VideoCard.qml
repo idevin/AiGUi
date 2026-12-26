@@ -142,7 +142,7 @@ Rectangle {
         }
 
         RowLayout {
-            visible: card.busy && backend.busy
+            visible: card.busy
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             AnimeIconButton {
