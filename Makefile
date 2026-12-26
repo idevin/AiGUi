@@ -15,7 +15,7 @@ all:
 
 install:
 	install -d $(DESTDIR)$(APPDIR)/qml
-	install -m 0644 src/app.py src/app_control.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py src/doc_reader.py src/pdf_export.py src/ollama_wait.py src/video_gen.py src/music_gen.py src/model_download.py src/prompt_enhancer.py src/chat_topic.py src/single_instance.py src/task_state.py $(DESTDIR)$(APPDIR)/
+	install -m 0644 src/app.py src/app_control.py src/audio_analysis.py src/audio_plan.py src/dsp_executor.py src/image_gen.py src/project_index.py src/doc_reader.py src/pdf_export.py src/ollama_wait.py src/video_gen.py src/music_gen.py src/model_download.py src/prompt_enhancer.py src/chat_topic.py src/single_instance.py src/task_state.py src/skill_context.py $(DESTDIR)$(APPDIR)/
 	install -d $(DESTDIR)$(APPDIR)/plugins
 	install -m 0644 src/plugins/*.py $(DESTDIR)$(APPDIR)/plugins/
 	install -d $(DESTDIR)$(APPDIR)/vendor
