@@ -54,6 +54,8 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+            // Hide the native vertical scrollbar (with arrow buttons); wheel, trackpad and flick still scroll.
+            QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AlwaysOff
 
             ListView {
                 id: chatList

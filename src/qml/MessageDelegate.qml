@@ -204,6 +204,7 @@ Item {
                                                               Kirigami.Units.gridUnit * 2.2),
                                                      Kirigami.Units.gridUnit * 12)
                     contentWidth: availableWidth
+                    QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AlwaysOff
                     QQC2.TextArea {
                         id: editArea
                         objectName: "userEditArea"

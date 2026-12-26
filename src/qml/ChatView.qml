@@ -198,6 +198,8 @@ Item {
             QQC2.ScrollView {
                 anchors.fill: parent
                 QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+                // Hide the native vertical scrollbar (with arrow buttons); wheel, trackpad and flick still scroll.
+                QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AlwaysOff
 
                 ListView {
                     id: list
@@ -311,6 +313,8 @@ Item {
                     QQC2.ScrollView {
                         id: inputBox
                         Layout.fillWidth: true
+                        // Long drafts scroll inside the composer without showing the native vertical scrollbar.
+                        QQC2.ScrollBar.vertical.policy: QQC2.ScrollBar.AlwaysOff
                         Layout.preferredHeight: Math.min(Math.max(input.implicitHeight, Theme.chatAreaMinHeight * 0.7), Kirigami.Units.gridUnit * 8)
                         AppTextArea {
                             id: input
