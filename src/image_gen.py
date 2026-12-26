@@ -7,6 +7,7 @@ import os
 import random
 import socket
 import struct
+import re
 import sys
 import time
 import urllib.error
@@ -247,42 +248,43 @@ def sdxl_workflow(prompt, width, height, steps, seed, negative=""):
     }
 
 
-def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=45):
-    """Optionally expand a short prompt with the local chat model. Returns (text, used)."""
+IMAGE_REFINE_SYSTEM = (
+    "You are a prompt engineer for local text-to-image models (FLUX.1 schnell and similar). "
+    "Read the user's request in Russian or English and rewrite it as one vivid, detailed ENGLISH image prompt. "
+    "If the request asks to invent a scene or scenario, invent a concrete visual scene that fits it. "
+    "Describe the main subject and its appearance, action and pose, the setting and background, composition and "
+    "camera angle or shot type, lighting, color palette, mood and the visual style (for example photorealistic, "
+    "anime, illustration) when the user names or implies one. "
+    "Keep every subject, object and detail the user asked for; keep names exactly as they are (transliterate, never rename). "
+    "Remove chat instructions such as 'generate an image' or 'сделай картинку'. Do not add text, captions, logos or watermarks. "
+    "Keep it within about 30-80 words. Output only the final prompt text, with no quotes, labels or commentary."
+)
+
+
+def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None):
+    """Rewrite the image request with the local Ollama chat model. Returns (text, used).
+
+    The model does the rewriting (translation to English, visual detail, style). The original
+    prompt is returned only when Ollama cannot produce an answer after several attempts.
+    """
     prompt = (prompt or "").strip()
     if not prompt or not model:
         return prompt, False
-    body = {
-        "model": model,
-        "stream": False,
-        "think": False,
-        "keep_alive": 0,
-        "messages": [
-            {"role": "system", "content":
-             "Rewrite the user's request as a single concise English prompt for a "
-             "text-to-image model. Keep the intent, add useful visual detail, and "
-             "output only the prompt — no quotes, no commentary."},
-            {"role": "user", "content": prompt},
-        ],
-    }
+    import prompt_enhancer as pe
+    messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM}, {"role": "user", "content": prompt}]
+
+    def clean(raw):
+        text = pe.clean_enhanced(raw, "prompt").strip('"\'` \\n')
+        return re.sub(r"^(?:final prompt|image prompt|prompt)\s*:\s*", "", text, flags=re.I).strip()
+
     try:
-        import prompt_enhancer as pe
-        try:
-            data = _http_json("POST", ollama + "/api/chat", body, timeout=timeout)
-        except urllib.error.HTTPError as e:
-            msg = e.read().decode("utf-8", "replace")
-            if "think" not in msg.lower():
-                raise
-            body.pop("think", None)  # older Ollama/model without the think option
-            data = _http_json("POST", ollama + "/api/chat", body, timeout=timeout)
-        # Never use message.thinking. Drop reasoning (including "</think>" without "<think>");
-        # if only reasoning is left, fall back to the user's original prompt.
-        text = pe.clean_enhanced((data.get("message") or {}).get("content") or "", "prompt")
-        text = text.strip("\"'` \n")
-        if text and len(text) >= 8:
-            return text, True
+        text = pe.chat_text(messages, model, base=ollama, timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
+                            kind="prompt", english=True, cleaner=clean, options={"temperature": 0.5},
+                            keep_alive=0)
     except Exception:
-        pass
+        return prompt, False
+    if text and len(text) >= 8:
+        return text, True
     return prompt, False
 
 

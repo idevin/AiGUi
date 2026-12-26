@@ -10,6 +10,8 @@ import urllib.error
 import urllib.request
 
 OLLAMA_URL = os.environ.get("OLLAMA_CHAT_URL", "http://127.0.0.1:11434").rstrip("/")
+# Enhancement may wait while the single local Ollama slot is busy with a long chat answer.
+MEDIA_TIMEOUT = 600
 
 SYSTEM = (
     "You are a prompt engineer. You turn a user's draft into a clear, actionable, well-structured prompt "
@@ -166,7 +168,7 @@ def abort_active(cancel=None):
             pass
 
 
-def enhance(draft, model, cancel=None, base=None, timeout=120):
+def enhance(draft, model, cancel=None, base=None, timeout=MEDIA_TIMEOUT):
     """Return the enhanced prompt. Raises EnhanceCancelled or EnhanceError."""
     draft = (draft or "").strip()
     if not draft:
@@ -235,6 +237,164 @@ def enhance(draft, model, cancel=None, base=None, timeout=120):
     if src in ("ru", "en") and dst in ("ru", "en") and src != dst:
         raise EnhanceError("The model changed the language of the prompt")
     return text
+
+
+# ------------------------------------------------------------------ shared media enhancement call
+
+# Enhancement of video / music / image prompts may have to wait: the single local Ollama slot can be
+# busy with a long chat answer (a book translation, a long reasoning reply). A short socket timeout
+# then aborted the request and the raw prompt went to the generator. Waiting is bounded by this limit.
+MEDIA_ATTEMPTS = 3
+
+
+class _Retry(Exception):
+    pass
+
+
+def list_models(base=None, timeout=5):
+    """Installed Ollama model names, or [] when Ollama cannot be reached."""
+    url = (base or OLLAMA_URL).rstrip("/") + "/api/tags"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    return [m.get("name") or m.get("model") or "" for m in data.get("models") or [] if isinstance(m, dict)]
+
+
+_FALLBACK_MODELS = ("qwen3.5:9b", "qwen3:8b", "gemma3:4b", "ministral-3:8b", "aya-expanse:8b")
+_NOT_CHAT = re.compile(r"embed|translate", re.I)
+
+
+def fallback_model(exclude="", base=None):
+    """A fast installed chat model other than *exclude*, or ''."""
+    installed = [m for m in list_models(base) if m and m != exclude and not _NOT_CHAT.search(m)]
+    for m in _FALLBACK_MODELS:
+        if m in installed:
+            return m
+    return installed[0] if installed else ""
+
+
+def _chat_once(messages, model, base, timeout, cancel, cancelled_exc, options=None, keep_alive=None):
+    """One streaming /api/chat call with think disabled. Returns the raw content.
+
+    Raises cancelled_exc when cancelled, _Retry for transient failures (timeout, lost connection,
+    server error, empty answer), EnhanceError for permanent ones (model missing).
+    """
+    body = {"model": model, "stream": True, "think": False, "messages": messages}
+    if options:
+        body["options"] = options
+    if keep_alive is not None:
+        body["keep_alive"] = keep_alive
+    url = (base or OLLAMA_URL).rstrip("/") + "/api/chat"
+    resp = None
+    for attempt in range(2):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+            break
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace")
+            if attempt == 0 and "think" in msg.lower() and "think" in body:
+                body.pop("think", None)  # older Ollama/model without the think option
+                continue
+            if e.code == 404:
+                raise EnhanceError(f"model not found: {msg[:120]}")
+            raise _Retry(f"Ollama error {e.code}: {msg[:120]}")
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            if cancel is not None and cancel.is_set():
+                raise cancelled_exc("cancelled")
+            raise _Retry(f"Ollama not reachable or timed out: {e}")
+    if resp is None:
+        raise _Retry("Ollama did not answer")
+    pieces = []
+    with _active_lock:
+        _active.append((resp, cancel))
+    try:
+        with resp:
+            for raw in resp:
+                if cancel is not None and cancel.is_set():
+                    raise cancelled_exc("cancelled")
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    part = json.loads(raw.decode())
+                except ValueError:
+                    continue
+                if part.get("error"):
+                    raise _Retry(str(part["error"])[:160])
+                msg = part.get("message") or {}
+                pieces.append(msg.get("content") or "")
+    except _Retry:
+        raise
+    except Exception as e:
+        if cancelled_exc is not None and isinstance(e, cancelled_exc):
+            raise
+        if cancel is not None and cancel.is_set():
+            raise cancelled_exc("cancelled")
+        raise _Retry(f"Connection to Ollama was lost: {e}")
+    finally:
+        with _active_lock:
+            if (resp, cancel) in _active:
+                _active.remove((resp, cancel))
+    if cancel is not None and cancel.is_set():
+        raise cancelled_exc("cancelled")
+    # Never use message.thinking: it is reasoning, not the prompt.
+    return "".join(pieces)
+
+
+def chat_text(messages, model, base=None, timeout=MEDIA_TIMEOUT, cancel=None, cancelled_exc=None,
+              kind="prompt", english=False, attempts=MEDIA_ATTEMPTS, cleaner=None, options=None,
+              keep_alive=None):
+    """Ask the local Ollama model and return the cleaned answer, or '' when every attempt failed.
+
+    Retries transient failures (timeout while Ollama is busy, dropped connection, 5xx, an answer
+    that is only reasoning). When the chosen model is missing, retries with an installed chat model.
+    For English media prompts (english=True) an answer that is still mostly Cyrillic is retried once
+    with an explicit reminder to write English.
+    """
+    cancelled_exc = cancelled_exc or EnhanceCancelled
+    model = (model or "").strip()
+    if not model:
+        model = fallback_model("", base)
+        if not model:
+            return ""
+    last_cyrillic = ""
+    msgs = messages
+    tries = 0
+    english_retries = 0
+    while tries < attempts:
+        if cancel is not None and cancel.is_set():
+            raise cancelled_exc("cancelled")
+        tries += 1
+        try:
+            raw = _chat_once(msgs, model, base, timeout, cancel, cancelled_exc, options, keep_alive)
+        except EnhanceError as e:
+            if "model not found" in str(e):
+                alt = fallback_model(model, base)
+                if alt:
+                    model = alt
+                    continue
+            return ""
+        except _Retry:
+            continue
+        text = cleaner(raw) if cleaner else clean_enhanced(raw, kind)
+        text = (text or "").strip()
+        if len(text) < 8:
+            continue
+        if english and detect_language(text) == "ru":
+            last_cyrillic = text
+            if english_retries < 1:
+                english_retries += 1
+                tries -= 1  # the language retry does not use up a failure attempt
+                msgs = list(messages) + [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": "Translate and write the final prompt in English only. Output only the prompt."}]
+            continue
+        return text
+    return last_cyrillic
 
 
 class RevertState:

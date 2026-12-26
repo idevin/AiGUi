@@ -525,13 +525,14 @@ ENHANCE_SYSTEM = (
 )
 
 
-def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=90, cancel=None):
+def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None):
     """Ask the local chat model to expand the request into an English video prompt.
 
-    Returns (prompt, enhanced). Falls back to the original prompt on any error.
-    Raises VideoCancelled if Stop was pressed while waiting.
+    Returns (prompt, enhanced). The model does the rewriting: the request is translated into
+    English and expanded into a cinematic scene description (subjects, motion, camera, lighting,
+    atmosphere, style). Falls back to the original prompt only when Ollama cannot produce an
+    answer after several attempts. Raises VideoCancelled if Stop was pressed while waiting.
     """
-    import http.client
     prompt = (prompt or "").strip()
     if not prompt or not model:
         return prompt, False
@@ -540,53 +541,20 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
     style_label = (STYLES.get(style) or STYLES["default"])["label"]
     mode_label = {"t2v": "text-to-video", "i2v": "image-to-video (animate the attached image)",
                   "v2v": "video-to-video restyling of the attached video"}.get(mode, "text-to-video")
-    user = f"Mode: {mode_label}\nStyle preset: {style_label}\nUser request: {prompt}"
-    body = {"model": model, "stream": True, "think": False,
-            "messages": [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]}
-    base = (ollama or ig.OLLAMA_URL).rstrip("/")
-    resp = None
-    try:
-        for attempt in range(2):
-            req = urllib.request.Request(base + "/api/chat", data=json.dumps(body).encode(), method="POST")
-            req.add_header("Content-Type", "application/json")
-            try:
-                resp = urllib.request.urlopen(req, timeout=timeout)
-                break
-            except urllib.error.HTTPError as e:
-                msg = e.read().decode("utf-8", "replace")
-                if attempt == 0 and "think" in msg.lower():
-                    body.pop("think", None)
-                    continue
-                return prompt, False
-        pieces = []
-        with resp:
-            for raw in resp:
-                if cancel is not None and cancel.is_set():
-                    raise VideoCancelled("cancelled")
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    part = json.loads(raw.decode())
-                except ValueError:
-                    continue
-                if part.get("error"):
-                    return prompt, False
-                pieces.append((part.get("message") or {}).get("content") or "")
-        text = "".join(pieces)
-        # Never use message.thinking. Drop reasoning (including "</think>" without "<think>");
-        # if only reasoning is left, fall back to the user's original request.
-        text = pe.clean_enhanced(text, "prompt")
-        text = text.strip("\"'` \n")
+    user = "Mode: " + mode_label + "\nStyle preset: " + style_label + "\nUser request: " + prompt
+    messages = [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]
+
+    def clean(raw):
+        text = pe.clean_enhanced(raw, "prompt").strip('"\'` \\n')
         text = re.sub(r"^(?:final prompt|prompt)\s*:\s*", "", text, flags=re.I).strip()
-        if len(text) >= 8:
-            return text, True
-    except VideoCancelled:
-        raise
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
-        return prompt, False
-    except Exception:
-        return prompt, False
+        return text
+
+    text = pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
+                        timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
+                        cancel=cancel, cancelled_exc=VideoCancelled, kind="prompt", english=True,
+                        cleaner=clean, options={"temperature": 0.4})
+    if text and len(text) >= 8:
+        return text, True
     return prompt, False
 
 
