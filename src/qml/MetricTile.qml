@@ -24,7 +24,9 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
         spacing: 0
-        QQC2.Label { text: tile.title; font: Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true }
-        QQC2.Label { text: tile.value; font.weight: Font.DemiBold; font.pointSize: Theme.defaultFont.pointSize * 1.15; elide: Text.ElideRight; Layout.fillWidth: true }
+        QQC2.Label { text: tile.title; font: Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true
+            color: Kirigami.Theme.textColor }
+        QQC2.Label { text: tile.value; font.weight: Font.DemiBold; font.pointSize: Theme.defaultFont.pointSize * 1.15; elide: Text.ElideRight; Layout.fillWidth: true
+            color: Kirigami.Theme.textColor }
     }
 }

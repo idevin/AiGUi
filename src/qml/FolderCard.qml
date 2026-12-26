@@ -109,6 +109,7 @@ Rectangle {
                 QQC2.ToolTip.text: qsTr("Open with the default application")
             }
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 text: chip.expanded ? qsTr("Hide") : qsTr("Show")
                 opacity: (typeof hoverArea !== "undefined" && hoverArea && hoverArea.containsMouse) ? 1 : 0.6
                 font: Theme.smallFont
@@ -206,6 +207,7 @@ Rectangle {
         }
 
         QQC2.Label {
+            color: Kirigami.Theme.textColor
             visible: (chip.info && chip.info.note) ? chip.info.note.length > 0 : false
             Layout.fillWidth: true
             text: (chip.info && chip.info.note) ? chip.info.note : ""
@@ -221,6 +223,7 @@ Rectangle {
             Repeater {
                 model: chip.files
                 QQC2.Label {
+                    color: Kirigami.Theme.textColor
                     required property var modelData
                     Layout.fillWidth: true
                     Layout.leftMargin: 36

@@ -103,6 +103,7 @@ Rectangle {
                 }
                 TextEdit {
                     objectName: "musicCardStatus"
+                    color: Kirigami.Theme.textColor
                     text: card.failed ? qsTr("Music generation failed")
                         : card.stopped ? qsTr("Stopped")
                         : card.done ? [card.info.modeLabel || "", card.info.label || "",
@@ -218,6 +219,7 @@ Rectangle {
             spacing: 2
             property bool expanded: false
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 objectName: "musicPromptToggle"
                 text: (promptInfo.expanded ? "▾ " : "▸ ") + (card.info.enhanced ? qsTr("Enhanced prompt") : qsTr("Prompt sent to the model"))
                 font: Theme.smallFont
@@ -230,6 +232,7 @@ Rectangle {
             }
             TextEdit {
                 objectName: "musicEnhancedPrompt"
+                color: Kirigami.Theme.textColor
                 visible: promptInfo.expanded
                 text: card.info.enhancedPrompt || card.info.sentPrompt || ""
                 font: Theme.smallFont
@@ -257,6 +260,7 @@ Rectangle {
             }
             TextEdit {
                 objectName: "musicOriginalPrompt"
+                color: Kirigami.Theme.textColor
                 visible: promptInfo.expanded && !!card.info.enhanced && !!(card.info.originalPrompt)
                          && card.info.originalPrompt !== card.info.enhancedPrompt
                 text: qsTr("Original: %1").arg(card.info.originalPrompt || "")
@@ -287,6 +291,7 @@ Rectangle {
 
         TextEdit {
             objectName: "musicCardPath"
+            color: Kirigami.Theme.textColor
             visible: card.done
             text: card.info.path || ""
             font: Theme.smallFont

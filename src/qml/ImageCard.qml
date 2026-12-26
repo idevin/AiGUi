@@ -73,6 +73,7 @@ Rectangle {
                 }
                 TextEdit {
                     objectName: "imageCardStatus"
+                    color: Kirigami.Theme.textColor
                     text: card.failed ? qsTr("Generation failed")
                         : card.stopped ? qsTr("Stopped")
                         : card.done ? [card.info.label || card.info.model || "",

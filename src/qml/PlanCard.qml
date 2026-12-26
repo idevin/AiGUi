@@ -32,8 +32,10 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Kirigami.Icon { source: "media-playlist-play"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Label { text: qsTr("Processing plan"); font.weight: Font.DemiBold }
+            QQC2.Label { text: qsTr("Processing plan"); font.weight: Font.DemiBold
+                color: Kirigami.Theme.textColor }
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 text: card.st === "proposed" ? qsTr("waiting for your confirmation")
                     : card.st === "running" ? qsTr("running…")
                     : card.st === "done" ? qsTr("done")
@@ -44,11 +46,13 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 visible: card.plan.via === "text"
                 text: qsTr("parsed from text")
                 font: Theme.smallFont; opacity: 0.5
             }
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 visible: card.st === "done" && (card.plan.backend || "") === "dsp"
                 text: qsTr("applied locally")
                 font: Theme.smallFont; opacity: 0.5
@@ -143,6 +147,7 @@ Rectangle {
 
         TextEdit {
             objectName: "planOutput"
+            color: Kirigami.Theme.textColor
             visible: card.st === "done" && (card.plan.output || "").length > 0
             text: qsTr("Saved as %1").arg(card.plan.output || "")
             font: Theme.smallFont

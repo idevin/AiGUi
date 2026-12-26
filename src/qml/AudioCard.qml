@@ -89,6 +89,7 @@ Rectangle {
                 }
                 TextEdit {
                     objectName: "audioCardStatus"
+                    color: Kirigami.Theme.textColor
                     readonly property var f: card.rep.format || ({})
                     text: card.done ? [String(f.codec_short || "").toUpperCase(), (f.sample_rate || 0) + " Hz",
                                        f.channels === 1 ? qsTr("mono") : f.channels === 2 ? qsTr("stereo") : qsTr("%1 ch").arg(f.channels),
@@ -246,7 +247,8 @@ Rectangle {
             Layout.fillWidth: true
             visible: card.done
             spacing: 2
-            QQC2.Label { text: qsTr("Spectral balance"); font: Theme.smallFont; opacity: 0.7 }
+            QQC2.Label { text: qsTr("Spectral balance"); font: Theme.smallFont; opacity: 0.7
+                color: Kirigami.Theme.textColor }
             Repeater {
                 model: [
                     { name: qsTr("Low (20–250 Hz)"), v: card.sub("spectrum.low_pct") || 0 },
@@ -256,7 +258,8 @@ Rectangle {
                 delegate: RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    QQC2.Label { text: modelData.name; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 8 }
+                    QQC2.Label { text: modelData.name; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 8
+                        color: Kirigami.Theme.textColor }
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: Kirigami.Units.smallSpacing * 2
@@ -268,7 +271,8 @@ Rectangle {
                             Behavior on width { NumberAnimation { duration: 900; easing.type: Easing.OutCubic } }
                         }
                     }
-                    QQC2.Label { text: Number(modelData.v).toFixed(0) + " %"; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5; horizontalAlignment: Text.AlignRight }
+                    QQC2.Label { text: Number(modelData.v).toFixed(0) + " %"; font: Theme.smallFont; Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5; horizontalAlignment: Text.AlignRight
+                        color: Kirigami.Theme.textColor }
                 }
             }
         }
@@ -279,6 +283,7 @@ Rectangle {
             visible: card.done && !!card.sub("speech.text")
             spacing: 2
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 text: qsTr("Speech (%1, whisper.cpp)").arg(card.sub("speech.language") || "?")
                 font: Theme.smallFont; opacity: 0.7
             }
@@ -310,6 +315,7 @@ Rectangle {
         }
         TextEdit {
             objectName: "audioCardSpeechNote"
+            color: Kirigami.Theme.textColor
             Layout.fillWidth: true
             visible: card.done && !card.sub("speech.text") && !!(card.sub("speech.note") || card.sub("speech.error"))
             text: qsTr("Speech recognition: %1").arg(card.sub("speech.error") || card.sub("speech.note") || "")
@@ -341,6 +347,7 @@ Rectangle {
             QQC2.ToolButton {
                 icon.name: "edit-copy"
                 text: qsTr("Copy JSON")
+                palette.buttonText: Kirigami.Theme.textColor
                 visible: card.done
                 display: QQC2.AbstractButton.TextBesideIcon
                 font: Theme.smallFont
@@ -350,11 +357,13 @@ Rectangle {
                 icon.name: "view-refresh"
                 text: (backend.whisperReady && backend.transcribeEnabled) ? qsTr("Re-analyse with speech") : qsTr("Re-analyse")
                 display: QQC2.AbstractButton.TextBesideIcon
+                palette.buttonText: Kirigami.Theme.textColor
                 font: Theme.smallFont
                 onClicked: backend.reanalyze(card.uid)
             }
             Item { Layout.fillWidth: true }
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 visible: card.done
                 text: qsTr("analysed in %1 s").arg(card.n(card.rep.elapsed_s, 1))
                 font: Theme.smallFont; opacity: 0.5

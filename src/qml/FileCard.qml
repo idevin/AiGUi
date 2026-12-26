@@ -63,6 +63,7 @@ Rectangle {
                 }
                 TextEdit {
                     objectName: "fileCardMeta"
+                    color: Kirigami.Theme.textColor
                     text: {
                         const kind = card.info.fileKind || "file"
                         const kb = Number(card.info.size_kb || 0)

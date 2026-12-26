@@ -98,6 +98,7 @@ Rectangle {
                 }
                 TextEdit {
                     objectName: "videoCardStatus"
+                    color: Kirigami.Theme.textColor
                     text: card.failed ? qsTr("Video generation failed")
                         : card.stopped ? qsTr("Stopped")
                         : card.done ? [card.info.modeLabel || "", card.info.label || "",
@@ -258,6 +259,7 @@ Rectangle {
             spacing: 2
             property bool expanded: false
             QQC2.Label {
+                color: Kirigami.Theme.textColor
                 objectName: "videoPromptToggle"
                 text: (promptInfo.expanded ? "▾ " : "▸ ") + (card.info.enhanced ? qsTr("Enhanced prompt") : qsTr("Prompt sent to the model"))
                 font: Theme.smallFont
@@ -270,6 +272,7 @@ Rectangle {
             }
             TextEdit {
                 objectName: "videoEnhancedPrompt"
+                color: Kirigami.Theme.textColor
                 visible: promptInfo.expanded
                 text: card.info.enhancedPrompt || card.info.sentPrompt || ""
                 font: Theme.smallFont
@@ -296,6 +299,7 @@ Rectangle {
             }
             TextEdit {
                 objectName: "videoOriginalPrompt"
+                color: Kirigami.Theme.textColor
                 visible: promptInfo.expanded && !!card.info.enhanced && !!(card.info.originalPrompt)
                          && card.info.originalPrompt !== card.info.enhancedPrompt
                 text: qsTr("Original: %1").arg(card.info.originalPrompt || "")
@@ -325,6 +329,7 @@ Rectangle {
 
         TextEdit {
             objectName: "videoCardPath"
+            color: Kirigami.Theme.textColor
             visible: card.done
             text: card.info.path || ""
             font: Theme.smallFont
