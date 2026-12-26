@@ -274,7 +274,8 @@ Rectangle {
                                 Layout.preferredWidth: 24
                                 Layout.preferredHeight: 14
                                 Layout.alignment: Qt.AlignVCenter
-                                Layout.rightMargin: 2
+                                // Gap between the wave and the reserved three-dots slot.
+                                Layout.rightMargin: 6
                                 function loadProfile() {
                                     if (chatId)
                                         profile = sidebar.waveProfile(chatId)
@@ -290,9 +291,19 @@ Rectangle {
                                 visible: del.rowType === "chat"
                                 opacity: del.hovered || del.highlighted || rowMenu.opened ? 1 : 0
                                 Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
-                                font.pixelSize: 20
-                                implicitWidth: 28
-                                implicitHeight: 28
+                                // Slightly smaller three-dots button; it always keeps its slot in the row
+                                // (only its opacity changes), so the busy wave never overlaps or crowds it.
+                                font.pixelSize: 16
+                                implicitWidth: 22
+                                implicitHeight: 22
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                Layout.minimumWidth: 22
+                                Layout.alignment: Qt.AlignVCenter
+                                leftPadding: 2
+                                rightPadding: 2
+                                topPadding: 2
+                                bottomPadding: 2
                                 QQC2.ToolTip.visible: hovered
                                 QQC2.ToolTip.text: qsTr("Chat actions")
                                 onClicked: rowMenu.open()
