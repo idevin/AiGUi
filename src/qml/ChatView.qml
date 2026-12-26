@@ -581,7 +581,8 @@ Item {
                                 : ((typeof sendStopIconPath !== "undefined") ? sendStopIconPath : "")
                             hoverRotation: showSend ? 28 : 0
                             glyphScale: 0.70
-                            buttonSize: 42
+                            // Same compact size as the 29 px attach / enhance buttons on the left.
+                            buttonSize: 29
                             accent: showSend && input.text.trim().length > 0
                             enabled: backend.busy || input.text.trim().length > 0
                             opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
