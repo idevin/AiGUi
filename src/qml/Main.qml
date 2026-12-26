@@ -62,7 +62,7 @@ Kirigami.ApplicationWindow {
             Sidebar {
                 id: sidebar
                 Layout.fillHeight: true
-                Layout.preferredWidth: root.sidebarOpen ? Kirigami.Units.gridUnit * 15 : 0
+                Layout.preferredWidth: root.sidebarOpen ? Kirigami.Units.gridUnit * 17 : 0
                 visible: Layout.preferredWidth > 1
                 Behavior on Layout.preferredWidth {
                     NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.InOutCubic }

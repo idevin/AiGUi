@@ -60,8 +60,9 @@ Rectangle {
                 model: backend.sidebarRows
                 spacing: 7
                 clip: true
-                leftMargin: 6
-                rightMargin: 10
+                // Chat cards span the full content width, aligned with the header and footer rows.
+                leftMargin: 0
+                rightMargin: 0
                 topMargin: 4
                 boundsBehavior: Flickable.StopAtBounds
 
@@ -77,7 +78,12 @@ Rectangle {
                     width: ListView.view.width - ListView.view.leftMargin - ListView.view.rightMargin
                     highlighted: rowType === "chat" && modelData.id === backend.currentChatId
                     hoverEnabled: rowType !== "section"
-                    leftPadding: 24
+                    // The Breeze style insets the delegate background (left 20, right 6), which left
+                    // wide empty margins beside the chat cards. Draw the card across the whole row.
+                    leftInset: 0
+                    rightInset: 0
+                    leftPadding: 10
+                    rightPadding: 8
                     readonly property bool isBusy: del.rowType === "chat" && !!del.modelData.id
                                                    && backend.busyChatIds.indexOf(del.modelData.id) >= 0
                     background: Item {
@@ -193,7 +199,7 @@ Rectangle {
                             visible: del.rowType === "chat"
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.leftMargin: 16 + (del.modelData.nested ? 28 : 0)
+                            anchors.leftMargin: 10 + (del.modelData.nested ? 28 : 0)
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: Kirigami.Units.smallSpacing
                             ColumnLayout {
