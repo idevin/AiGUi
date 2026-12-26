@@ -60,25 +60,31 @@ Item {
             }
         }
     }
+    readonly property bool hasStaged: backend.hasStagedAttachments
     function sendInput() {
         const t = input.text.trim()
-        if (t.length === 0)
+        // Staged attachments can be sent on their own, without any text.
+        if (t.length === 0 && !view.hasStaged)
             return
         if (backend.enhancing)
             backend.cancelEnhance()
         backend.clearEnhanceRevert()
         view.stick = true
-        if (backend.busy)
-            backend.mergeDuringGeneration(t)
-        else
+        if (backend.busy) {
+            if (t.length > 0)
+                backend.mergeDuringGeneration(t)
+            else
+                backend.commitStagedAttachments()
+        } else {
             backend.send(t)
+        }
         input.text = ""
         backend.composerCleared()
     }
     function attachUrls(urls) {
         let n = 0
         for (let i = 0; i < urls.length; ++i)
-            if (backend.attachPath(urls[i].toString())) n++
+            if (backend.stagePath(urls[i].toString())) n++
         if (n > 0) { view.stick = true; input.forceActiveFocus() }
     }
     function bottomY() {
@@ -323,13 +329,33 @@ Item {
                             focus: true
                             background: null
                             onTextChanged: if (!view.applyingEnhanced) backend.composerTextChanged(text)
+                            // Pasting an image (screenshot, copied picture) stages it in the composer.
+                            // Pasted files are staged too; plain text keeps the normal paste.
+                            Keys.onShortcutOverride: (event) => {
+                                if (event.matches(StandardKey.Paste) && backend.clipboardHasAttachment())
+                                    event.accepted = true
+                            }
                             Keys.onPressed: (event) => {
                                 if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
                                     view.sendInput()
                                     event.accepted = true
+                                } else if (event.matches(StandardKey.Paste) && backend.clipboardHasAttachment()) {
+                                    if (backend.stageClipboard() > 0) {
+                                        view.stick = true
+                                        input.forceActiveFocus()
+                                    }
+                                    event.accepted = true
                                 }
                             }
                         }
+                    }
+
+                    // Staged files, images, videos, audio and folders: inside the box, above the
+                    // "..." and Enhance prompt buttons. Hidden while nothing is staged.
+                    StagedAttachments {
+                        id: stagedStrip
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: count > 0 ? implicitHeight : 0
                     }
 
                     // Bottom toolbar inside the box: attach + image on the left, Send/Stop on the right.
@@ -583,9 +609,9 @@ Item {
                             glyphScale: 0.70
                             // Same compact size as the 29 px attach / enhance buttons on the left.
                             buttonSize: 29
-                            accent: showSend && input.text.trim().length > 0
-                            enabled: backend.busy || input.text.trim().length > 0
-                            opacity: (backend.busy || input.text.trim().length > 0) ? 1 : 0.45
+                            accent: showSend && (input.text.trim().length > 0 || view.hasStaged)
+                            enabled: backend.busy || input.text.trim().length > 0 || view.hasStaged
+                            opacity: (backend.busy || input.text.trim().length > 0 || view.hasStaged) ? 1 : 0.45
                             Behavior on opacity { NumberAnimation { duration: 160 } }
                             onClicked: backend.busy ? backend.stop() : view.sendInput()
                         }
@@ -615,7 +641,7 @@ Item {
         id: folderDialog
         title: qsTr("Attach folder")
         onAccepted: {
-            if (backend.attachFolder(selectedFolder.toString())) {
+            if (backend.stageFolder(selectedFolder.toString())) {
                 view.stick = true
                 input.forceActiveFocus()
             }

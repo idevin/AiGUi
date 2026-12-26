@@ -954,6 +954,8 @@ class Backend(QObject):
         self._enhance_token = 0
         self._enhance_notes = {}  # chat id -> last enhancement error shown in that chat
         self._reverts = {}  # chat id -> pe.RevertState
+        # Attachments staged in the composer (not yet sent), per chat id ("" = unsaved new chat).
+        self._staged_attachments = {}  # chat id -> [entry dicts]
         # Auto topic: chat id -> fallback title shown until the generated topic arrives.
         self._topic_pending = {}
         self.worker.topicDone.connect(self._on_topic_done)
@@ -2412,14 +2414,20 @@ class Backend(QObject):
     @Slot(str)
     def send(self, text):
         text = (text or "").strip()
-        if self._busy or not text:
+        staged = self._has_staged_here()
+        if self._busy or (not text and not staged):
             return
         if text.startswith("/image"):
             prompt = text[6:].strip()
             if not prompt:
                 self.errorOccurred.emit("Usage: /image <prompt>")
                 return
+            self._commit_staged_attachments()
             self.generateImage(prompt)
+            return
+        if not text:
+            # Attachments only: put them into the chat dialog (folders start indexing there).
+            self._commit_staged_attachments()
             return
         if not self._current_model and self._status == "online":
             self.errorOccurred.emit("No model selected. Is Ollama running?")
@@ -2430,6 +2438,9 @@ class Backend(QObject):
             self._adopt_new_chat_composer_state(self._chat["id"])
             self.currentChatIdChanged.emit()
         self._ensure_chat()
+        # Staged composer attachments join the chat right before this message, so the
+        # sent turn shows their cards and skills see them as this turn's attachments.
+        self._commit_staged_attachments()
         self.msgs.append({"msgRole": "user", "msgText": text, "segments": [], "isNew": True})
         if self._maybe_translate_turn(text):
             return
@@ -2887,10 +2898,20 @@ class Backend(QObject):
         """While a reply is generating, fold new text into the latest user message and rerun."""
         text = (text or "").strip()
         if not self._busy:
-            if text:
+            if text or self._has_staged_here():
                 self.send(text)
             return
-        if not text:
+        if not text and not self._has_staged_here():
+            return
+        if self._has_staged_here():
+            # Commit staged attachments into this turn, then fold the new text in.
+            self._abort_stream_silent()
+            self._commit_staged_attachments()
+            self._merge_trailing_attachments()
+            self._drop_active_reply()
+            if text:
+                self._append_to_latest_user(text)
+            self._launch_from_history()
             return
         self._abort_stream_silent()
         self._drop_active_reply()
@@ -3634,15 +3655,17 @@ class Backend(QObject):
             job["cancel"].set()
             pe.abort_active(job["cancel"])
         snap = {}
-        for name in ("_composer_drafts", "_enhance_notes", "_reverts"):
+        for name in ("_composer_drafts", "_enhance_notes", "_reverts", "_staged_attachments"):
             d = getattr(self, name)
             if cid in d:
                 snap[name] = d.pop(cid)
+        self.stagedAttachmentsChanged.emit()
         return snap
 
     def _restore_composer_state(self, cid, snap):
         for name, value in (snap or {}).items():
             getattr(self, name)[cid] = value
+        self.stagedAttachmentsChanged.emit()
 
     @Slot(str)
     def stageDeleteChat(self, cid):
@@ -4573,7 +4596,8 @@ class Backend(QObject):
         """The unsaved new chat (key "") just got an id: move its draft, revert and note under that id."""
         if self._route_cid or not cid:
             return
-        for d in (self._composer_drafts, self._enhance_notes, self._reverts, self._enhance_jobs):
+        for d in (self._composer_drafts, self._enhance_notes, self._reverts, self._enhance_jobs,
+                  self._staged_attachments):
             if "" in d and cid not in d:
                 d[cid] = d.pop("")
             else:
@@ -4583,6 +4607,7 @@ class Backend(QObject):
         """The visible chat changed: the composer shows the new chat's own draft and enhance state."""
         self.composerDraftChanged.emit()
         self.enhanceChanged.emit()
+        self.stagedAttachmentsChanged.emit()
 
     def _drop_composer_state(self, cid):
         job = self._enhance_jobs.pop(cid, None)
@@ -4592,6 +4617,8 @@ class Backend(QObject):
         self._composer_drafts.pop(cid, None)
         self._enhance_notes.pop(cid, None)
         self._reverts.pop(cid, None)
+        self._staged_attachments.pop(cid, None)
+        self.stagedAttachmentsChanged.emit()
 
     @Slot(str)
     def enhancePrompt(self, text):
@@ -5117,6 +5144,186 @@ class Backend(QObject):
             self.errorOccurred.emit("The Translator skill is turned off. Turn it on under Skills.")
             return
         self._start_translation([{"kind": "text", "text": text}], "")
+
+
+    # ---------- composer: staged attachments (shown inside the input box until sent) ----------
+    stagedAttachmentsChanged = Signal()
+
+    def _staged_list(self):
+        return self._staged_attachments.get(self._visible_cid()) or []
+
+    def _has_staged_here(self):
+        return bool(self._staged_list())
+
+    def _get_staged_attachments(self):
+        return [dict(e) for e in self._staged_list()]
+    stagedAttachments = Property("QVariantList", _get_staged_attachments, notify=stagedAttachmentsChanged)
+
+    def _get_has_staged_attachments(self):
+        return self._has_staged_here()
+    hasStagedAttachments = Property(bool, _get_has_staged_attachments, notify=stagedAttachmentsChanged)
+
+    @staticmethod
+    def _staged_size_label(size):
+        size = float(size or 0)
+        if size >= 1024 * 1024:
+            return f"{size / (1024 * 1024):.1f} MB"
+        if size >= 1024:
+            return f"{size / 1024:.1f} KB"
+        return f"{int(size)} B"
+
+    def _stage_entry(self, entry):
+        cid = self._visible_cid()
+        lst = self._staged_attachments.setdefault(cid, [])
+        if any(e.get("path") == entry.get("path") for e in lst):
+            self.stagedAttachmentsChanged.emit()
+            return True
+        entry["id"] = uuid.uuid4().hex[:10]
+        lst.append(entry)
+        self.stagedAttachmentsChanged.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def stagePath(self, url):
+        """Stage a dropped, pasted or chosen path in the composer: a folder, audio, or a file."""
+        path = _local_path(url)
+        if path and os.path.isdir(path):
+            return self.stageFolder(url)
+        if not path or not os.path.isfile(path):
+            self.errorOccurred.emit(f"File not found: {url}")
+            return False
+        p = Path(path)
+        kind = _classify_attachment(p)
+        if kind not in ("text", "image", "video", "audio"):
+            self.errorOccurred.emit("Unsupported file. Attach documents, text, code, images, videos or audio.")
+            return False
+        if kind == "text":
+            try:
+                doc_reader.read_snippet(p, FOLDER_TEXT_PER_FILE)
+            except doc_reader.DocReadError as e:
+                self.errorOccurred.emit(f"Could not read {p.name}: {e}")
+                return False
+        label = {"text": "document", "image": "image", "video": "video", "audio": "audio"}[kind]
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        return self._stage_entry({
+            "kind": kind,
+            "name": p.name,
+            "path": str(p),
+            "meta": f"{label} · {self._staged_size_label(size)}",
+            "preview": QUrl.fromLocalFile(str(p)).toString() if kind == "image" else "",
+        })
+
+    @Slot(str, result=bool)
+    def stageFolder(self, url):
+        """Stage a folder in the composer; it is attached and indexed when the message is sent."""
+        path = _local_path(url)
+        if not path or not os.path.isdir(path):
+            self.errorOccurred.emit(f"Folder not found: {url}")
+            return False
+        root = Path(path).resolve()
+        return self._stage_entry({
+            "kind": "folder",
+            "name": root.name or str(root),
+            "path": str(root),
+            "meta": "folder",
+            "preview": "",
+        })
+
+    @Slot(str, result=bool)
+    def removeStagedAttachment(self, entry_id):
+        """Remove one staged attachment from the composer before sending."""
+        entry_id = str(entry_id or "")
+        lst = self._staged_attachments.get(self._visible_cid()) or []
+        keep = [e for e in lst if e.get("id") != entry_id]
+        if not entry_id or len(keep) == len(lst):
+            return False
+        if keep:
+            self._staged_attachments[self._visible_cid()] = keep
+        else:
+            self._staged_attachments.pop(self._visible_cid(), None)
+        self.stagedAttachmentsChanged.emit()
+        return True
+
+    def _clipboard_attachment_urls(self):
+        cb = QGuiApplication.clipboard()
+        md = cb.mimeData() if cb is not None else None
+        if md is None:
+            return [], False
+        urls = []
+        if md.hasUrls():
+            for u in md.urls():
+                if u.isLocalFile() and os.path.exists(u.toLocalFile()):
+                    urls.append(u.toLocalFile())
+        has_image = bool(md.hasImage()) and not cb.image().isNull()
+        return urls, has_image
+
+    @Slot(result=bool)
+    def clipboardHasAttachment(self):
+        """True when the clipboard holds files/folders or an image that can be staged."""
+        try:
+            urls, has_image = self._clipboard_attachment_urls()
+        except Exception:
+            return False
+        return bool(urls) or has_image
+
+    @Slot(result=int)
+    def stageClipboard(self):
+        """Paste files/folders or an image from the clipboard into the composer strip."""
+        urls, has_image = self._clipboard_attachment_urls()
+        n = 0
+        for path in urls:
+            if self.stagePath(path):
+                n += 1
+        if n == 0 and has_image:
+            img = QGuiApplication.clipboard().image()
+            folder = DATA / "pasted"
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / (time.strftime("pasted-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6] + ".png")
+                if img.save(str(dest), "PNG") and self.stagePath(str(dest)):
+                    n += 1
+            except OSError as e:
+                self.errorOccurred.emit(f"Could not save the pasted image: {e}")
+        return n
+
+    def _commit_staged_attachments(self):
+        """Move the visible chat's staged attachments into the chat dialog (cards with Open and x)."""
+        cid = self._visible_cid()
+        items = list(self._staged_attachments.pop(cid, None) or [])
+        if not items:
+            return 0
+        self.stagedAttachmentsChanged.emit()
+        n = 0
+        for e in items:
+            path = e.get("path") or ""
+            kind = e.get("kind")
+            if kind == "folder":
+                ok = self.attachFolder(path)
+            elif kind == "audio":
+                ok = self.attachAudio(path)
+            else:
+                ok = self.attachFile(path)
+            if ok:
+                n += 1
+        # Attaching may have created the chat and moved composer state under its id.
+        if self._chat:
+            self._staged_attachments.pop(self._chat["id"], None)
+        self.stagedAttachmentsChanged.emit()
+        return n
+
+    @Slot(result=int)
+    def commitStagedAttachments(self):
+        """Commit staged attachments without a text message (e.g. while a reply is generating)."""
+        n = self._commit_staged_attachments()
+        if n and self._busy:
+            self._abort_stream_silent()
+            self._merge_trailing_attachments()
+            self._drop_active_reply()
+            self._launch_from_history()
+        return n
 
     # ---------- audio: attachment and analysis ----------
     @Slot(str, result=bool)
