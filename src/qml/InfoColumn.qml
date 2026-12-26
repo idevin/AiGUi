@@ -107,6 +107,7 @@ ColumnLayout {
         title: qsTr("MODEL")
         value: aside.d.model || "—"
         note: {
+            if (aside.d.skill) return aside.d.skillNote || ""
             const bits = []
             if (aside.d.quant) bits.push(aside.d.quant)
             if (aside.d.params) bits.push(aside.d.params)

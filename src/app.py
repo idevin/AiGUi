@@ -861,6 +861,11 @@ class Backend(QObject):
     def __init__(self, msgs, parent=None):
         super().__init__(parent)
         self.msgs = msgs
+        # Top MODEL card: set when the user picks an Ollama chat model, so the card
+        # goes back to the chat model even if the chat's last turn was a skill.
+        self._top_model_chat_override = False
+        for _sig in (msgs.rowsInserted, msgs.rowsRemoved, msgs.modelReset, msgs.dataChanged):
+            _sig.connect(self._on_msgs_changed_for_info)
         self._appToolDone.connect(self._on_app_tool_done)
         self.nam = QNetworkAccessManager(self)
         self._models, self._current_model = [], ""
@@ -1331,7 +1336,9 @@ class Backend(QObject):
     def _set_cm(self, v):
         if v and v != self._current_model:
             self._current_model = v
+            self._top_model_chat_override = True
             self.currentModelChanged.emit()
+            self.infoChanged.emit()
             self._save_settings()
     currentModel = Property(str, _get_cm, _set_cm, notify=currentModelChanged)
 
@@ -1920,14 +1927,111 @@ class Backend(QObject):
         else:
             self.info_timer.stop()
 
+    def _on_msgs_changed_for_info(self, *args):
+        # A newly appended skill card ends a manual "show the chat model" override.
+        if (self._top_model_chat_override and len(args) >= 3
+                and isinstance(args[1], int) and isinstance(args[2], int)):
+            try:
+                first, last = int(args[1]), int(args[2])
+                items = self.msgs._view_items
+                for i in range(first, min(last, len(items) - 1) + 1):
+                    if self._skill_model_of(items[i]) is not None:
+                        self._top_model_chat_override = False
+                        break
+            except Exception:
+                pass
+        self.infoChanged.emit()
+
+    def _translator_model(self):
+        try:
+            tr = self._plugins.get("translator")
+            if hasattr(tr, "translation_model"):
+                return tr.translation_model() or self._current_model
+        except Exception:
+            pass
+        return self._current_model
+
+    def _skill_model_of(self, m):
+        """Describe the skill model behind a message, or None for ordinary chat turns."""
+        if m.get("msgRole") != "assistant":
+            return None
+        kind = m.get("kind") or "text"
+        card = m.get("card") or {}
+        if kind in ("video", "music", "image"):
+            label = card.get("label") or m.get("modelName") or ""
+            mod = {"video": vg, "music": mg, "image": ig}[kind]
+            mid = card.get("model") or ""
+            if not label and mid:
+                label = mod.model_info(mid).get("label", mid)
+            bits = [{"video": "Video", "music": "Music", "image": "Image"}[kind]]
+            bits.append("ffmpeg" if str(label).startswith("ffmpeg") else "ComfyUI")
+            size = 0
+            if hasattr(mod, "model_size") and mid in getattr(mod, "MODELS", {}):
+                try:
+                    size = int(mod.model_size(mid) or 0)
+                except Exception:
+                    size = 0
+            if size > 0:
+                bits.append(f"{size / 1073741824:.1f} GB")
+            running = card.get("state") in ("generating", "queued", "starting")
+            return {"skill": kind, "model": label or bits[0], "note": "  ·  ".join(bits),
+                    "running": running}
+        stats = str(m.get("stats") or "")
+        if m.get("modelName") == "Translator" or stats.startswith("Translator"):
+            model = ""
+            parts = [x.strip() for x in stats.split("·")]
+            if len(parts) >= 2 and parts[0] == "Translator":
+                model = parts[1]
+            model = model or self._translator_model()
+            return {"skill": "translator", "model": model, "note": "Translator  ·  Ollama",
+                    "running": bool(m.get("streaming"))}
+        return None
+
+    def _top_model_skill(self):
+        """Skill whose model the top MODEL card should show for the visible chat, or None."""
+        items = self.msgs._view_items
+        # 1. A skill job running in the visible chat wins.
+        for m in reversed(items):
+            info = self._skill_model_of(m)
+            if info is not None and info["running"]:
+                return info
+        if self._top_model_chat_override:
+            return None
+        # 2. Otherwise the latest assistant turn decides (attachments and the
+        #    user's own prompts are skipped).
+        for m in reversed(items):
+            if m.get("msgRole") != "assistant":
+                continue
+            return self._skill_model_of(m)
+        return None
+
     def _get_info(self):
         m = self._show_cache.get(self._current_model, {})
         ps = self._ps if self._ps.get("name") == self._current_model else {}
         used = int(self._usage.get("prompt", 0)) + int(self._usage.get("eval", 0))
         total = int(ps.get("context") or 0)
         g = self._gpu
+        skill = self._top_model_skill()
+        if skill is not None:
+            return {
+                "model": skill["model"],
+                "quant": "", "params": "", "family": "",
+                "contextLength": 0, "capabilities": [], "diskBytes": 0,
+                "loaded": False,
+                "skill": skill["skill"], "skillNote": skill["note"],
+                "skillRunning": bool(skill["running"]),
+                "chatModel": self._current_model or "",
+                "ctxUsed": used, "ctxTotal": total,
+                "gpuUsed": int(g.get("used", 0)), "gpuTotal": int(g.get("total", 0)),
+                "gpuName": g.get("name", ""), "gpuSource": g.get("source", ""),
+                "ollamaVram": int(ps.get("vram") or 0), "ollamaSize": int(ps.get("size") or 0),
+                "speed": float(self._usage.get("speed", 0.0)),
+                "speedHist": list(self._speed_hist),
+            }
         return {
             "model": self._current_model or "",
+            "skill": "", "skillNote": "", "skillRunning": False,
+            "chatModel": self._current_model or "",
             "quant": m.get("quant", ""),
             "params": m.get("params", ""),
             "family": m.get("family", ""),
@@ -3380,6 +3484,7 @@ class Backend(QObject):
     @Slot()
     def newChat(self):
         self._set_editing_index(-1)
+        self._top_model_chat_override = False
         # A running process in the current chat keeps running in the background.
         self._leave_visible_chat()
         self._chat = None
@@ -3398,6 +3503,7 @@ class Backend(QObject):
         if self._chat and self._chat["id"] == cid:
             return
         self._set_editing_index(-1)
+        self._top_model_chat_override = False
         parked = self._bg.get(cid)
         c = None
         if parked is None:
