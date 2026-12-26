@@ -140,6 +140,14 @@ Rectangle {
                 QQC2.ToolTip.delay: 500
                 QQC2.ToolTip.text: qsTr("Open with the default application")
             }
+            AttachmentRemoveButton {
+                id: audioRemove
+                objectName: "audioCardRemove"
+                uid: card.uid
+                tip: qsTr("Remove attachment")
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+            }
             QQC2.BusyIndicator { running: card.busy; visible: card.busy; implicitWidth: Kirigami.Units.iconSizes.medium; implicitHeight: implicitWidth }
         }
 

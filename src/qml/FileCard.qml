@@ -111,6 +111,14 @@ Rectangle {
                 QQC2.ToolTip.delay: 500
                 QQC2.ToolTip.text: qsTr("Open with the default application")
             }
+            AttachmentRemoveButton {
+                id: fileRemove
+                objectName: "fileCardRemove"
+                uid: card.uid
+                tip: qsTr("Remove attachment")
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+            }
         }
 
         Image {

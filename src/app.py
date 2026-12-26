@@ -749,6 +749,17 @@ class MessagesModel(QAbstractListModel):
                 return i
         return -1
 
+    def remove_row(self, i):
+        if not (0 <= i < len(self.items)):
+            return False
+        if self._route is not None:
+            del self.items[i]
+            return True
+        self.beginRemoveRows(QModelIndex(), i, i)
+        del self._view_items[i]
+        self.endRemoveRows()
+        return True
+
     def update_uid(self, uid, **fields):
         i = self.row_of(uid)
         if i < 0:
@@ -883,6 +894,9 @@ class Backend(QObject):
         self._wait_chat = {}        # chat-wait token -> originating chat id
         self._reply_chat = {}       # id(QNetworkReply) -> (reply, originating chat id)
         self._index_roots = {}      # project root -> chat id that started its indexing
+        # Roots whose indexing was stopped or whose folder was removed: late progress/results are ignored.
+        self._index_halted = set()
+        self._removed_attachments = set()   # uids of attachments the user removed
         self._token_seq = 0
         self._deferred_chat = ""
         self._analysis_chats = {}   # uid -> chat id of audio analyses still running
@@ -5214,6 +5228,7 @@ class Backend(QObject):
 
     def _start_project_index(self, root, uid, rebuild=False):
         root = str(Path(root).resolve())
+        self._index_halted.discard(root)
         if uid:
             self._bind_uid(uid)
             self._index_roots[root] = self._active_cid()
@@ -5225,10 +5240,21 @@ class Backend(QObject):
                 if rebuild:
                     idx.cancel()
                 def progress(done, total, stage):
+                    if root in self._index_halted:
+                        idx.cancel()
+                        return
                     w.indexProgress.emit(uid or "", int(done), int(total), str(stage))
                 stats = idx.index(progress=progress, embed=bool(idx.embed_model))
                 stats["root"] = root
                 stats["uid"] = uid or ""
+                if root in self._index_halted:
+                    stats["cancelled"] = True
+                try:
+                    # File list for the expandable folder card (collected off the UI thread).
+                    listing, _skipped = apply_folder_limits(collect_folder_files(root))
+                    stats["listing"] = [{"rel": f["rel"], "kind": f["kind"], "size": f["size"]} for f in listing]
+                except Exception:
+                    stats["listing"] = []
                 w.indexDone.emit(uid or "", stats)
             except Exception as e:
                 w.indexFailed.emit(uid or "", str(e) or e.__class__.__name__)
@@ -5281,6 +5307,11 @@ class Backend(QObject):
             root = proj.get("path") or ""
         if not root:
             return
+        try:
+            if str(Path(root).resolve()) in self._index_halted:
+                return
+        except Exception:
+            pass
         self._set_folder_index_fields(root, indexState="indexing", indexDone=int(done),
                                       indexTotal=int(total), indexStage=stage)
         self._index_status = f"indexing {done}/{total}"
@@ -5300,11 +5331,31 @@ class Backend(QObject):
         stats = stats or {}
         root = stats.get("root") or ""
         files = int(stats.get("files") or 0)
+        halted = False
         if root:
+            try:
+                halted = str(Path(root).resolve()) in self._index_halted
+            except Exception:
+                halted = False
+        if halted or stats.get("cancelled"):
+            # Stopped or removed by the user: keep the card as it is (or "stopped"), never flip to ready.
+            if root and self._folder_card_uids(root):
+                fields = {"indexState": "stopped", "indexedFiles": files}
+                if stats.get("listing") is not None:
+                    fields["files"] = stats.get("listing") or []
+                self._set_folder_index_fields(root, **fields)
+                self._index_status = "indexing stopped"
+                self.projectIndexChanged.emit()
+                self._persist()
+            return
+        if root:
+            extra = {}
+            if stats.get("listing") is not None:
+                extra["files"] = stats.get("listing") or []
             self._set_folder_index_fields(
                 root, indexState="ready", indexedFiles=files, count=files,
                 indexDone=files, indexTotal=files,
-                note="")
+                note="", **extra)
         mode = stats.get("searchMode") or ""
         embedded = stats.get("embeddedVectors")
         bits = [f"{files} files indexed"]
@@ -5326,6 +5377,8 @@ class Backend(QObject):
                 self._on_index_failed_here(uid, err)
 
     def _on_index_failed_here(self, uid, err):
+        if uid and uid in self._removed_attachments:
+            return
         if uid:
             i = self.msgs.row_of(uid)
             if i >= 0:
@@ -5336,6 +5389,126 @@ class Backend(QObject):
         self._index_status = "index error"
         self.projectIndexChanged.emit()
         self.errorOccurred.emit(f"Could not index the project: {err}")
+
+
+    # ---------- removing attachments from the chat dialog ----------
+    ATTACHMENT_KINDS = ("file", "audio", "folder")
+
+    def _find_attachment(self, uid):
+        """(chat id or '' for the visible chat, row) of the attachment uid, visible or parked."""
+        if not uid:
+            return None, -1
+        if self.msgs._route is None:
+            i = self.msgs.row_of(uid)
+            if i >= 0:
+                return "", i
+        for cid, sess in list(self._bg.items()):
+            for j, m in enumerate(list(sess.get("items") or [])):
+                if m.get("uid") == uid:
+                    return cid, j
+        return None, -1
+
+    def _halt_folder_index(self, root):
+        root = str(Path(root).resolve())
+        self._index_halted.add(root)
+        idx = self._indexes.get(root)
+        if idx is not None:
+            try:
+                idx.cancel()
+            except Exception:
+                pass
+        self._task_drop("index-" + hashlib.sha1(root.encode()).hexdigest()[:12])
+
+    def _detach_folder_project(self, root):
+        """Forget the chat's project when no folder card for it is left in the chat."""
+        if not self._chat:
+            return
+        try:
+            root = str(Path(root).resolve())
+        except Exception:
+            return
+        if self._folder_card_uids(root):
+            return
+        proj = self._chat.get("project") or {}
+        try:
+            same = bool(proj.get("path")) and str(Path(str(proj["path"])).resolve()) == root
+        except Exception:
+            same = False
+        if same or not proj.get("path"):
+            self._chat.pop("project", None)
+        elif not any(m.get("kind") == "folder" for m in self.msgs.items):
+            self._chat.pop("project", None)
+        self._sync_project_watcher()
+
+    def _remove_attachment_here(self, uid):
+        i = self.msgs.row_of(uid)
+        if i < 0:
+            return False
+        m = self.msgs.items[i]
+        kind = m.get("kind") or "text"
+        if kind not in self.ATTACHMENT_KINDS:
+            return False
+        card = m.get("card") or {}
+        self._removed_attachments.add(uid)
+        if kind == "folder":
+            root = card.get("path") or ""
+            if root:
+                others = [u for u in self._folder_card_uids(root) if u != uid]
+                if not others:
+                    self._halt_folder_index(root)
+        if kind == "audio":
+            self._analysis_chats.pop(uid, None)
+        self.msgs.remove_row(i)
+        if kind == "folder" and card.get("path"):
+            self._detach_folder_project(card["path"])
+            self._index_status = ""
+            self.projectIndexChanged.emit()
+        self._emit_busy_chats()
+        self._persist()
+        return True
+
+    @Slot(str, result=bool)
+    def removeAttachment(self, uid):
+        """Remove an attached file, audio or folder card from the chat, the saved chat and later requests."""
+        uid = str(uid or "")
+        cid, row = self._find_attachment(uid)
+        if row < 0:
+            return False
+        if cid:
+            with self._route_to(cid):
+                return self._remove_attachment_here(uid)
+        return self._remove_attachment_here(uid)
+
+    def _cancel_folder_index_here(self, uid):
+        i = self.msgs.row_of(uid)
+        if i < 0 or self.msgs.items[i].get("kind") != "folder":
+            return False
+        card = dict(self.msgs.items[i].get("card") or {})
+        if card.get("indexState") != "indexing":
+            return False
+        root = card.get("path") or ""
+        if root:
+            self._halt_folder_index(root)
+        card["indexState"] = "stopped"
+        card["indexStage"] = ""
+        self.msgs.update_uid(uid, card=card)
+        self._index_status = "indexing stopped"
+        self.projectIndexChanged.emit()
+        self._emit_busy_chats()
+        self._persist()
+        return True
+
+    @Slot(str, result=bool)
+    def cancelFolderIndex(self, uid):
+        """Stop indexing an attached folder; the folder stays attached to the chat."""
+        uid = str(uid or "")
+        cid, row = self._find_attachment(uid)
+        if row < 0:
+            return False
+        if cid:
+            with self._route_to(cid):
+                return self._cancel_folder_index_here(uid)
+        return self._cancel_folder_index_here(uid)
 
     def _sync_project_watcher(self):
         proj = self._project_for_chat()

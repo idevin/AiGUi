@@ -492,15 +492,15 @@ class ProjectIndex:
             except OSError:
                 continue
             if rel in known and known[rel][1] == sha:
-                if progress and (i % 25 == 0 or i == total):
-                    progress(i, total, "Scanning")
+                if progress:
+                    progress(i, total, "Scanning\t" + rel)
                 continue
             used = self._index_file(p, rel, lang, sha)
             if used:
                 parsers.add(lang)
             changed.append(rel)
             if progress:
-                progress(i, total, "Indexing")
+                progress(i, total, "Indexing\t" + rel)
         # removed files
         removed = [rel for rel in known if rel not in seen]
         for rel in removed:
