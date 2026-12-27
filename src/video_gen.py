@@ -522,7 +522,7 @@ ENHANCE_SYSTEM = (
     "(about 40-90 words) that describes the scene, the motion of the subjects, camera movement, lighting and atmosphere. "
     "If a visual style is given, weave it in naturally. Do not add text, subtitles, logos or watermarks. "
     "Output only the final prompt text, with no quotes, labels or commentary."
-)
+) + pe.MEDIA_FIDELITY_RULES
 
 
 def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None,
@@ -542,23 +542,29 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
     style_label = (STYLES.get(style) or STYLES["default"])["label"]
     mode_label = {"t2v": "text-to-video", "i2v": "image-to-video (animate the attached image)",
                   "v2v": "video-to-video restyling of the attached video"}.get(mode, "text-to-video")
-    user = "Mode: " + mode_label + "\nStyle preset: " + style_label + "\nUser request: " + prompt
-    if context:
-        user = ("Mode: " + mode_label + "\nStyle preset: " + style_label + "\n" + context
-                + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it).")
-    messages = [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]
+    header = "Mode: " + mode_label + "\nStyle preset: " + style_label
+    context = (context or "").strip()
+
+    def ask(ctx):
+        messages = [{"role": "system", "content": ENHANCE_SYSTEM},
+                    {"role": "user", "content": pe.media_user_message(prompt, ctx, header)}]
+        return pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
+                            timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
+                            cancel=cancel, cancelled_exc=VideoCancelled, kind="prompt", english=True,
+                            cleaner=clean, options={"temperature": 0.4})
 
     def clean(raw):
         text = pe.clean_enhanced(raw, "prompt").strip('"\'` \\n')
         text = re.sub(r"^(?:final prompt|prompt)\s*:\s*", "", text, flags=re.I).strip()
         return text
 
-    text = pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
-                        timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
-                        cancel=cancel, cancelled_exc=VideoCancelled, kind="prompt", english=True,
-                        cleaner=clean, options={"temperature": 0.4})
+    text = ask(context)
     if text and len(text) >= 8:
-        return text, True
+        # Post-check: strip file names / pipeline phrases / unrequested durations; if prior-context
+        # artifacts leaked in, enhance again WITHOUT the prior context.
+        text = pe.guard_media_prompt(text, prompt, context, retry=(lambda: ask("")) if context else None)
+        if text and len(text) >= 8:
+            return text, True
     return prompt, False
 
 

@@ -4050,7 +4050,12 @@ class Backend(QObject):
 
     def _skill_context(self, text, sel=None):
         """Prior context of THIS chat for a skill prompt enhancer (follow-ups only) + reference note."""
-        ctx = sctx.recent_context(self.msgs.items, text)
+        current, _earlier = sctx.split_attachments(self.msgs.items)
+        has_current_media = any(e.get("type") in ("image", "video", "audio") for e in current)
+        # A request sent with a new attachment is about that attachment: earlier scenes are only
+        # background when the request explicitly refers back to earlier turns.
+        ctx = (sctx.recent_context(self.msgs.items, text)
+               if sctx.allow_prior_context(text, has_current_media) else "")
         note = sctx.refs_note(sel) if sel else ""
         parts = []
         if ctx:

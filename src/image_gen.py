@@ -271,23 +271,32 @@ def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None, context=""):
     if not prompt or not model:
         return prompt, False
     import prompt_enhancer as pe
-    user = prompt
-    if context:
-        user = context + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it)."
-    messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM}, {"role": "user", "content": user}]
+    context = (context or "").strip()
+
+    def ask(ctx):
+        # The current request is always included; prior context is only optional background.
+        user = pe.media_user_message(prompt, ctx) if ctx else prompt
+        messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM + pe.MEDIA_FIDELITY_RULES},
+                    {"role": "user", "content": user}]
+        return pe.chat_text(messages, model, base=ollama, timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
+                            kind="prompt", english=True, cleaner=clean, options={"temperature": 0.5},
+                            keep_alive=0)
 
     def clean(raw):
         text = pe.clean_enhanced(raw, "prompt").strip('"\'` \\n')
         return re.sub(r"^(?:final prompt|image prompt|prompt)\s*:\s*", "", text, flags=re.I).strip()
 
     try:
-        text = pe.chat_text(messages, model, base=ollama, timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
-                            kind="prompt", english=True, cleaner=clean, options={"temperature": 0.5},
-                            keep_alive=0)
+        text = ask(context)
     except Exception:
         return prompt, False
     if text and len(text) >= 8:
-        return text, True
+        try:
+            text = pe.guard_media_prompt(text, prompt, context, retry=(lambda: ask("")) if context else None)
+        except Exception:
+            pass
+        if text and len(text) >= 8:
+            return text, True
     return prompt, False
 
 

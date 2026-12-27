@@ -558,7 +558,7 @@ ENHANCE_SYSTEM = (
     "- Do not repeat the same tag or phrase twice. Keep the whole prompt under 50 words.\n"
     "- If a style preset is given and the user did not ask for a different style, weave the preset in.\n"
     "- Keep it under 80 words. Output only the final prompt, without quotes, labels or commentary."
-)
+) + pe.MEDIA_FIDELITY_RULES
 
 
 def dedupe_tags(text, max_words=60):
@@ -593,11 +593,16 @@ def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, t
         raise MusicCancelled("cancelled")
     style_label = (STYLES.get(style) or STYLES["default"])["label"]
     mode_label = "audio-to-audio remix of an attached track" if mode == "remix" else "text-to-music (new track)"
-    user = "Mode: " + mode_label + "\nStyle preset: " + style_label + "\nUser request: " + prompt
-    if context:
-        user = ("Mode: " + mode_label + "\nStyle preset: " + style_label + "\n" + context
-                + "\n\nRewrite only the new request (resolving references to the prior context when it refers to it).")
-    messages = [{"role": "system", "content": ENHANCE_SYSTEM}, {"role": "user", "content": user}]
+    header = "Mode: " + mode_label + "\nStyle preset: " + style_label
+    context = (context or "").strip()
+
+    def ask(ctx):
+        messages = [{"role": "system", "content": ENHANCE_SYSTEM},
+                    {"role": "user", "content": pe.media_user_message(prompt, ctx, header)}]
+        return pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
+                            timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
+                            cancel=cancel, cancelled_exc=MusicCancelled, kind="tags", english=True,
+                            cleaner=clean, options={"temperature": 0.4})
 
     def clean(raw):
         text = pe.clean_enhanced(raw, "tags").strip('"\'` \\n')
@@ -605,12 +610,13 @@ def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, t
         text = dedupe_tags(text.strip('"\'` \\n'))
         return text
 
-    text = pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
-                        timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
-                        cancel=cancel, cancelled_exc=MusicCancelled, kind="tags", english=True,
-                        cleaner=clean, options={"temperature": 0.4})
+    text = ask(context)
     if text and len(text) >= 8:
-        return text, True
+        # Post-check: strip file names / pipeline phrases / unrequested durations; if prior-context
+        # artifacts leaked in, enhance again WITHOUT the prior context.
+        text = pe.guard_media_prompt(text, prompt, context, retry=(lambda: ask("")) if context else None)
+        if text and len(text) >= 8:
+            return text, True
     return prompt, False
 
 

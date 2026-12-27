@@ -397,6 +397,156 @@ def chat_text(messages, model, base=None, timeout=MEDIA_TIMEOUT, cancel=None, ca
     return last_cyrillic
 
 
+# ------------------------------------------------------------------ media prompt fidelity
+# The current request is always the primary source of truth for a media prompt. Prior chat context
+# is optional background that may only resolve references in the current request.
+
+def media_user_message(prompt, context="", header=""):
+    """Enhancer input that ALWAYS contains the current request, with prior context only as background."""
+    prompt = (prompt or "").strip()
+    context = (context or "").strip()
+    head = (header.rstrip() + "\n") if header else ""
+    if not context:
+        return head + "User request: " + prompt
+    return (head + context
+            + "\n\nCurrent request (PRIMARY source of truth, rewrite THIS request): " + prompt
+            + "\n\nThe prior context above is optional background. Use it ONLY to resolve a reference in the "
+              "current request (pronouns like it / him / her / его, \"same character\", \"that style\", "
+              "\"as above\", \"the previous video\"). Never copy scenes, subjects, actions, places, durations, "
+              "styles or file names from the prior context unless the current request asks for them. "
+              "Never write file names, workflow names or chat notes (such as \"video-to-video restyling of x.mp4\" "
+              "or \"derived from previously uploaded photos\") into the prompt.")
+
+
+MEDIA_FIDELITY_RULES = (
+    " The CURRENT request is the primary source of truth: describe what it asks for. "
+    "Never mention file names (for example clip.mp4 or photo.png), workflow or mode names "
+    "(for example \"video-to-video restyling\", \"image-to-video workflow\") or chat notes such as "
+    "\"previously uploaded photos\". Mention a duration only if the current request states one."
+)
+
+_MEDIA_FILE_RE = re.compile(
+    r"[\"'«“]?(?<![\w/])[\w\-]+(?:\.[\w\-]+)*\.(?:mp4|webm|mkv|mov|avi|m4v|png|jpe?g|webp|gif|bmp|tiff?|"
+    r"mp3|wav|flac|ogg|m4a|aac|opus)[\"'»”]?",
+    re.I)
+
+# Meta phrases that describe the pipeline or the chat instead of the picture / music.
+_META_PHRASES = [
+    re.compile(r"\b(?:generated|created|made|produced)\s+(?:from|with|by|using)\s+(?:an?\s+)?"
+               r"(?:image|video|text|audio)[- ]to[- ](?:video|image|audio)\s+(?:workflow|pipeline|process|model)", re.I),
+    re.compile(r"\b(?:image|video|text|audio)[- ]to[- ](?:video|image|audio)\s+(?:workflow|pipeline)", re.I),
+    re.compile(r"\b(?:video[- ]to[- ]video|image[- ]to[- ]video)\s+restyl(?:ing|e)\s+(?:of\s+)?(?:the\s+attached\s+video)?", re.I),
+    re.compile(r"\b(?:audio[- ]to[- ]audio)\s+remix\s+(?:of\s+)?(?:the\s+attached\s+track)?", re.I),
+    re.compile(r",?\s*(?:whose|which|that)?\s*(?:face\s+and\s+body\s+|face\s+|body\s+|identity\s+|appearance\s+)?"
+               r"(?:is|are|was|were)?\s*(?:derived|taken|sourced|drawn)\s+from\s+(?:the\s+)?(?:previously\s+|earlier\s+)?"
+               r"(?:uploaded|attached)\s+(?:photos|pictures|images|files|references)", re.I),
+    re.compile(r"\bfrom\s+(?:the\s+)?previously\s+(?:uploaded|attached)\s+(?:photos|pictures|images|files)", re.I),
+    re.compile(r"\b(?:uploaded|attached)\s+(?:earlier\s+)?in\s+(?:this|the)\s+chat\b", re.I),
+]
+
+_DURATION_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*[- ]?\s*(?:seconds?|secs?|sec|minutes?|mins?|секунд\w*|сек|минут\w*)\b[- ]?",
+    re.I)
+
+
+def _numbers(text):
+    return {n.replace(",", ".").rstrip("0").rstrip(".") if "." in n or "," in n else n
+            for n in re.findall(r"\d+(?:[.,]\d+)?", text or "")}
+
+
+def _tidy(text):
+    t = re.sub(r"\s{2,}", " ", text or "")
+    t = re.sub(r",\s*,", ",", t)
+    t = re.sub(r"\b(subject|person|character)\s*,\s+(?=(?:is|are|was|were|maintains|moves|stands|walks|runs)\b)", r"\1 ", t, flags=re.I)
+    t = re.sub(r"\s+([,.;:])", r"\1", t)
+    t = re.sub(r"(,\s*){2,}", ", ", t)
+    t = re.sub(r"\b(of|from|in)\s*([,.;])", r"\2", t, flags=re.I)
+    t = re.sub(r"^(?:of|from)\s+", "", t.strip(), flags=re.I)
+    t = t.strip(" ,;:")
+    src = (text or "").strip()
+    if t and t[0].islower() and src[:1].isupper():
+        t = t[0].upper() + t[1:]
+    return t
+
+
+def sanitize_media_prompt(text, prompt=""):
+    """Strip file names, pipeline / chat meta phrases and durations the current request never stated."""
+    t = text or ""
+    keep_files = {m.group(0).strip("\"'«»“”").lower() for m in _MEDIA_FILE_RE.finditer(prompt or "")}
+    t = _MEDIA_FILE_RE.sub(lambda m: m.group(0) if m.group(0).strip("\"'«»“”").lower() in keep_files else "", t)
+    for rx in _META_PHRASES:
+        t = rx.sub("", t)
+    asked = _numbers(prompt)
+    t = _DURATION_RE.sub(lambda m: m.group(0) if m.group(1).replace(",", ".") in asked else "", t)
+    return _tidy(t)
+
+
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+
+
+def context_leaks(text, prompt="", context=""):
+    """Prior-context artifacts that ended up in the enhanced prompt but are not in the current request.
+
+    Looks at file names, durations and names (capitalised Latin words such as "Angkor") that the
+    prior context mentions and the current request does not.
+    """
+    if not context or not text:
+        return []
+    low = text.lower()
+    preq = (prompt or "").lower()
+    leaks = []
+    for m in _MEDIA_FILE_RE.finditer(context):
+        name = m.group(0).strip("\"'«»“”").lower()
+        if name in low and name not in preq:
+            leaks.append(name)
+    asked = _numbers(prompt)
+    for m in _DURATION_RE.finditer(context):
+        n = m.group(1).replace(",", ".")
+        if n in asked:
+            continue
+        if any(d.group(1).replace(",", ".") == n for d in _DURATION_RE.finditer(text)):
+            leaks.append(m.group(0).strip())
+    ctx_names = {w for w in _LATIN_WORD.findall(context) if w[0].isupper() and len(w) >= 3}
+    out_names = {w.lower() for w in _LATIN_WORD.findall(text)}
+    skip = {"user", "assistant", "prior", "context", "the", "new", "current", "reference", "media", "mode",
+            "style", "preset", "default", "generated", "video", "image", "music", "audio", "done", "failed",
+            "only", "never", "use", "attached", "several", "keep", "english", "russian"}
+    for w in sorted(ctx_names):
+        wl = w.lower()
+        if wl in skip or wl in preq:
+            continue
+        if wl in out_names:
+            leaks.append(w)
+    return leaks
+
+
+def guard_media_prompt(text, prompt, context, retry=None):
+    """Post-check of an enhanced media prompt.
+
+    Sanitises meta leaks; if the result carries prior-context artifacts absent from the current
+    request, retries once WITHOUT prior context (retry() -> str) and sanitises that. Returns the
+    guarded prompt, or '' when nothing usable is left (caller falls back to the original request).
+    """
+    clean = sanitize_media_prompt(text, prompt)
+    if context and context_leaks(clean, prompt, context):
+        alt = ""
+        if retry is not None:
+            try:
+                alt = retry() or ""
+            except Exception:
+                alt = ""
+        alt = sanitize_media_prompt(alt, prompt)
+        if len(alt) >= 8 and not context_leaks(alt, prompt, context):
+            return alt
+        # Still drifting: drop the leaked names rather than send a foreign scene.
+        for leak in context_leaks(clean, prompt, context):
+            clean = re.sub(r"\b" + re.escape(leak) + r"\b", "", clean, flags=re.I)
+        clean = _tidy(clean)
+        if len(alt) >= 8:
+            return alt
+    return clean if len(clean) >= 8 else ""
+
+
 class RevertState:
     """Tracks the original draft so the composer can offer Revert after enhancing."""
 

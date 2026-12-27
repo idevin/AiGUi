@@ -153,6 +153,34 @@ def references_file(text):
     return bool(_FILE_REF_RE.search(text or ""))
 
 
+# Explicit references to EARLIER turns of the chat (not to media attached with the current request).
+# "переделай", "измени", "добавь", "это видео", "this video" are deliberately absent: with a new
+# attachment they refer to that attachment, not to an earlier scene.
+_PRIOR_TURN_REF_RE = re.compile(
+    r"\b(?:выше|ранее|предыдущ\w*|прошл\w*|тот\s+же|та\s+же|то\s+же|те\s+же|так(?:ой|ую|ое|ом|им)\s+же|"
+    r"ещ[её]\s+раз|снова|опять|продолж\w*|по\s+сценарию|по\s+описанию|как\s+раньше|как\s+прежде|"
+    r"его|её|ее|ему|ей|их|им|нем|нём|ней|ними|"
+    r"same|previous|previously|above|earlier|again|continue|instead|it|its|him|her|them|those)\b",
+    re.I)
+
+
+def refers_to_prior_turns(text):
+    return bool(_PRIOR_TURN_REF_RE.search(text or ""))
+
+
+def allow_prior_context(text, has_current_media=False):
+    """Whether earlier chat turns may be given to a skill prompt enhancer as optional background.
+
+    A request sent together with a NEW attachment (video / image / audio) is about that attachment:
+    earlier scenes are included only when the request explicitly refers back to earlier turns
+    ("как раньше", "same style", "его", "the previous video" ...). Without a new attachment the
+    existing follow-up detection applies.
+    """
+    if has_current_media:
+        return refers_to_prior_turns(text)
+    return is_followup(text) or references_uploads(text)
+
+
 # ------------------------------------------------------------------ chat scanning
 def _kind(m):
     return m.get("kind") or "text"
@@ -305,18 +333,17 @@ def _describe(m):
     k = _kind(m)
     c = m.get("card") or {}
     if k == "file":
-        return f"User attached {c.get('fileKind') or 'file'} \"{c.get('file') or ''}\""
+        return f"User attached {c.get('fileKind') or 'file'}"
     if k == "audio" and m.get("msgRole") == "user":
-        return f"User attached audio \"{c.get('file') or ''}\""
+        return "User attached audio"
     if k == "folder":
         return f"User attached folder \"{c.get('folder') or ''}\""
     if k in MEDIA_KINDS and m.get("msgRole") == "assistant":
         p = c.get("originalPrompt") or c.get("prompt") or ""
         st = c.get("state") or ""
-        s = f"Assistant generated {k} ({st}): {p}"
-        if c.get("enhancedPrompt"):
-            s += f" | prompt used: {c['enhancedPrompt']}"
-        return s
+        # The earlier enhanced prompt is not repeated: it carries the earlier scene wording (and
+        # sometimes pipeline phrases) that a small model tends to copy into a new request.
+        return f"Assistant generated {k} ({st}): {p}"
     if m.get("msgRole") not in ("user", "assistant"):
         return ""
     t = (m.get("msgText") or "").strip()
@@ -380,10 +407,11 @@ def recent_context(items, text, max_turns=6, max_chars=1800):
 
 
 CONTEXT_INSTRUCTION = (
-    "Prior conversation context from the same chat is provided below. Use it ONLY if the new request "
-    "refers to it or continues it (for example \"as above\", \"make it ...\", \"the script above\", "
-    "pronouns like \"it\" / \"его\"). If the new request is a new standalone topic, ignore the prior "
-    "context completely. Never mix in unrelated earlier topics.\n")
+    "Prior conversation context from the same chat is provided below as OPTIONAL background. The current "
+    "request is the primary source of truth. Use the prior context ONLY to resolve a reference in the "
+    "current request (for example \"as above\", \"make it ...\", \"the script above\", pronouns like "
+    "\"it\" / \"его\"). If the current request describes its own scene, ignore the prior context completely. "
+    "Never copy earlier scenes, subjects, durations or file names, and never mix in unrelated earlier topics.\n")
 
 
 def with_context(prompt, context, refs_note=""):

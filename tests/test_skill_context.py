@@ -141,7 +141,7 @@ class ContextSelectionTests(unittest.TestCase):
         standalone = sctx.recent_context(items, "сгенерируй видео про кота в космосе")
         self.assertEqual(standalone, "")
         wrapped = sctx.with_context("сделай видео по сценарию выше", ctx)
-        self.assertIn("ONLY if the new request refers to it", wrapped)
+        self.assertIn("ONLY to resolve a reference in the current request", wrapped)
         self.assertIn("ignore the prior context", wrapped)
 
     def test_unrelated_earlier_topic_dropped(self):
