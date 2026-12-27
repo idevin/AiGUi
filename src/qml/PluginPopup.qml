@@ -156,6 +156,10 @@ QQC2.Popup {
                 model: f.choices.map(c => c.label)
                 currentIndex: Math.max(0, f.choices.findIndex(c => String(c.value) === String(f.value)))
                 onActivated: backend.setPluginSetting(pop.pluginId, f.key, f.choices[index].value)
+                // Optional explanation from the settings schema (e.g. video restyle strength).
+                QQC2.ToolTip.visible: hovered && !!f.help
+                QQC2.ToolTip.delay: 400
+                QQC2.ToolTip.text: f.help || ""
             }
         }
         Component {

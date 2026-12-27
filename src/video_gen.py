@@ -1,6 +1,6 @@
 """Local video generation and editing for the Video skill.
 
-- Model registry (LTX-Video 2B distilled, Wan 2.1 T2V 1.3B) with the files each model needs.
+- Model registry (LTX-Video 2B distilled, Wan 2.1 T2V 1.3B, Wan 2.1 VACE 1.3B) with the files each model needs.
 - Resumable background downloader (HTTP Range, .part files, atomic rename, cancel).
 - ComfyUI workflows for text-to-video, image-to-video and video-to-video restyling.
 - ffmpeg editing / compositing: trim, speed, text overlay, image/logo overlay, pixel-art and retro filters.
@@ -37,6 +37,7 @@ LTX_T5 = "t5xxl_fp8_e4m3fn_scaled.safetensors"
 WAN_UNET = "wan2.1_t2v_1.3B_fp16.safetensors"
 WAN_T5 = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
 WAN_VAE = "wan_2.1_vae.safetensors"
+WAN_VACE_UNET = "wan2.1_vace_1.3B_fp16.safetensors"
 
 MODELS = {
     "ltx-2b": {
@@ -64,6 +65,25 @@ MODELS = {
             {"name": WAN_UNET, "dir": "diffusion_models",
              "url": f"{HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/{WAN_UNET}",
              "size": 2838303560},
+            {"name": WAN_T5, "dir": "text_encoders",
+             "url": f"{HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/{WAN_T5}",
+             "size": 6735906897},
+            {"name": WAN_VAE, "dir": "vae",
+             "url": f"{HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/{WAN_VAE}",
+             "size": 253815318},
+        ],
+    },
+    "wan-vace-1.3b": {
+        "id": "wan-vace-1.3b",
+        "label": "Wan 2.1 VACE 1.3B (edit, quality)",
+        "modes": ("t2v", "v2v"),
+        "fps": 16,
+        "width": 832, "height": 480,
+        "steps": 20,
+        "files": [
+            {"name": WAN_VACE_UNET, "dir": "diffusion_models",
+             "url": f"{HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/{WAN_VACE_UNET}",
+             "size": 4309519800},
             {"name": WAN_T5, "dir": "text_encoders",
              "url": f"{HF}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/{WAN_T5}",
              "size": 6735906897},
@@ -359,6 +379,69 @@ def frame_count(model_id, seconds):
     return n * step + 1
 
 
+
+def target_size(model_id, src_width=0, src_height=0):
+    """Output size for a model, following the orientation of the source clip / image.
+
+    Landscape (or unknown) sources keep the model's default landscape size (LTX 768x512, Wan 832x480);
+    portrait sources (height > width) swap it (LTX 512x768, Wan / VACE 480x832) so a vertical video is
+    not centre-cropped down to a horizontal strip. Both sizes stay divisible by 32 (LTX) and 16 (Wan).
+    """
+    info = model_info(model_id)
+    w, h = int(info["width"]), int(info["height"])
+    try:
+        sw, sh = int(src_width or 0), int(src_height or 0)
+    except (TypeError, ValueError):
+        sw, sh = 0, 0
+    if sw > 0 and sh > sw and w > h:
+        w, h = h, w
+    return w, h
+
+
+def source_size(path):
+    """(width, height) of a video or image as displayed (rotation metadata applied); (0, 0) if unknown."""
+    if not path:
+        return 0, 0
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height:stream_side_data=rotation:stream_tags=rotate", "-of", "json",
+                              str(path)], capture_output=True, text=True, timeout=30)
+        st = (json.loads(out.stdout or "{}").get("streams") or [{}])[0]
+        w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+        rot = 0
+        for sd in st.get("side_data_list") or []:
+            if "rotation" in sd:
+                rot = int(float(sd.get("rotation") or 0))
+        if not rot:
+            rot = int(float((st.get("tags") or {}).get("rotate") or 0))
+        if abs(rot) % 180 == 90:
+            w, h = h, w
+        return w, h
+    except Exception:
+        return 0, 0
+
+
+# V2V restyle strength: how much of the source clip is redrawn.
+DEFAULT_V2V_STRENGTH = 0.45
+LTX_V2V_COMPRESSION = 15   # LTXVPreprocess img_compression for V2V (was 35: heavy JPEG-like loss of detail)
+
+
+def vace_control_strength(strength):
+    """Map the UI restyle strength (higher = change more) to WanVaceToVideo's control strength.
+
+    WanVaceToVideo multiplies the VACE control features by `strength` (default 1.0), so a HIGHER value
+    means STRONGER adherence to the control video. Keep full adherence up to a restyle strength of
+    0.55 and loosen it gently above that, never below 0.7, so the original scene stays intact.
+    """
+    try:
+        s = float(strength)
+    except (TypeError, ValueError):
+        s = DEFAULT_V2V_STRENGTH
+    if s <= 0.55:
+        return 1.0
+    return round(max(0.7, 1.0 - (s - 0.55)), 3)
+
+
 # ------------------------------------------------------------------ workflows
 
 def _save_tail(wf, images_node, fps, prefix):
@@ -369,9 +452,9 @@ def _save_tail(wf, images_node, fps, prefix):
 
 
 def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_name="", denoise=0.6,
-                 prefix="aigui_video/ltx"):
+                 prefix="aigui_video/ltx", width=None, height=None):
     info = MODELS["ltx-2b"]
-    w, h, fps = info["width"], info["height"], info["fps"]
+    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
     length = frame_count("ltx-2b", seconds)
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": LTX_CKPT}},
@@ -393,7 +476,8 @@ def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_
         wf["21"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["20", 0]}}
         wf["22"] = {"class_type": "ImageScale", "inputs": {"image": ["21", 0], "upscale_method": "lanczos",
                                                           "width": w, "height": h, "crop": "center"}}
-        wf["23"] = {"class_type": "LTXVPreprocess", "inputs": {"image": ["22", 0], "img_compression": 35}}
+        wf["23"] = {"class_type": "LTXVPreprocess", "inputs": {"image": ["22", 0],
+                                                              "img_compression": LTX_V2V_COMPRESSION}}
         wf["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["23", 0], "vae": ["1", 2]}}
         wf["5"] = {"class_type": "LTXVConditioning", "inputs": {"positive": ["3", 0], "negative": ["4", 0],
                                                                "frame_rate": float(fps)}}
@@ -422,9 +506,9 @@ def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_
 
 
 def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denoise=0.65,
-                 prefix="aigui_video/wan"):
+                 prefix="aigui_video/wan", width=None, height=None):
     info = MODELS["wan-1.3b"]
-    w, h, fps = info["width"], info["height"], info["fps"]
+    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
     length = frame_count("wan-1.3b", seconds)
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_UNET, "weight_dtype": "default"}},
@@ -457,13 +541,55 @@ def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denois
     return _save_tail(wf, "11", fps, prefix)
 
 
+def wan_vace_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", strength=DEFAULT_V2V_STRENGTH,
+                      prefix="aigui_video/vace", width=None, height=None):
+    """Wan 2.1 VACE 1.3B graph (official ComfyUI VACE template wiring).
+
+    V2V: the source frames are scaled to the output size and fed as `control_video`, so VACE keeps the
+    original composition, subjects and motion while applying the prompt. T2V: no control_video, the node
+    builds a neutral gray control itself. Sampling always starts from the empty latent (denoise 1.0);
+    `strength` is the UI restyle strength and is mapped to the VACE control strength.
+    """
+    info = MODELS["wan-vace-1.3b"]
+    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
+    length = frame_count("wan-vace-1.3b", seconds)
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_VACE_UNET, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": WAN_T5, "type": "wan", "device": "default"}},
+        "12": {"class_type": "VAELoader", "inputs": {"vae_name": WAN_VAE}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": style_prompt(prompt, style)}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": negative_prompt(style)}},
+        "8": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8.0}},
+    }
+    vace = {"positive": ["3", 0], "negative": ["4", 0], "vae": ["12", 0], "width": w, "height": h,
+            "length": length, "batch_size": 1, "strength": 1.0}
+    if mode == "v2v" and video_name:
+        wf["20"] = {"class_type": "LoadVideo", "inputs": {"file": video_name}}
+        wf["21"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["20", 0]}}
+        wf["22"] = {"class_type": "ImageScale", "inputs": {"image": ["21", 0], "upscale_method": "lanczos",
+                                                          "width": w, "height": h, "crop": "center"}}
+        vace["control_video"] = ["22", 0]
+        vace["strength"] = vace_control_strength(strength)
+    wf["5"] = {"class_type": "WanVaceToVideo", "inputs": vace}
+    wf["10"] = {"class_type": "KSampler", "inputs": {
+        "model": ["8", 0], "seed": int(seed), "steps": info["steps"], "cfg": 6.0,
+        "sampler_name": "uni_pc", "scheduler": "simple", "positive": ["5", 0], "negative": ["5", 1],
+        "latent_image": ["5", 2], "denoise": 1.0}}
+    wf["13"] = {"class_type": "TrimVideoLatent", "inputs": {"samples": ["10", 0], "trim_amount": ["5", 3]}}
+    wf["11"] = {"class_type": "VAEDecode", "inputs": {"samples": ["13", 0], "vae": ["12", 0]}}
+    return _save_tail(wf, "11", fps, prefix)
+
+
 def build_workflow(model_id, prompt, style="default", seconds=3, seed=0, mode="t2v",
-                   image_name="", video_name="", strength=0.6):
+                   image_name="", video_name="", strength=0.6, width=None, height=None):
+    if model_id == "wan-vace-1.3b":
+        return wan_vace_workflow(prompt, style, seconds, seed, mode="v2v" if mode == "v2v" else "t2v",
+                                 video_name=video_name, strength=strength, width=width, height=height)
     if model_id == "wan-1.3b":
         return wan_workflow(prompt, style, seconds, seed, mode="v2v" if mode == "v2v" else "t2v",
-                            video_name=video_name, denoise=strength)
+                            video_name=video_name, denoise=strength, width=width, height=height)
     return ltx_workflow(prompt, style, seconds, seed, mode=mode, image_name=image_name,
-                        video_name=video_name, denoise=strength)
+                        video_name=video_name, denoise=strength, width=width, height=height)
 
 
 def workflow_classes(wf):
@@ -523,6 +649,16 @@ ENHANCE_SYSTEM = (
     "Output only the final prompt text, with no quotes, labels or commentary."
 ) + pe.MEDIA_FIDELITY_RULES
 
+# V2V: the enhancer cannot see the attached clip, so it must not invent a new scene or camera.
+V2V_ENHANCE_RULES = (
+    " VIDEO-TO-VIDEO EDIT: the result is an edited version of an existing video that you cannot see. "
+    "Preserve the original video's composition, background, setting, camera angle, camera motion and subjects. "
+    "Describe ONLY the modification or effect the user requested, applied to the existing scene and subjects "
+    "(for example: which objects change and how). Do not invent a new scene, new subjects, new locations, "
+    "scene transitions, dramatic lighting shifts, or camera moves such as rapid or shaky camera, zooms, pans "
+    "or orbits, unless the user explicitly asked for them. Keep it concise (about 25-60 words)."
+)
+
 
 def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None,
                    context=""):
@@ -544,8 +680,10 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
     header = "Mode: " + mode_label + "\nStyle preset: " + style_label
     context = (context or "").strip()
 
+    system = ENHANCE_SYSTEM + (V2V_ENHANCE_RULES if mode == "v2v" else "")
+
     def ask(ctx):
-        messages = [{"role": "system", "content": ENHANCE_SYSTEM},
+        messages = [{"role": "system", "content": system},
                     {"role": "user", "content": pe.media_user_message(prompt, ctx, header)}]
         return pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
                             timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
@@ -660,7 +798,14 @@ def _generate_one(prompt, dest, model_id, style, seconds, mode, image_path, vide
     info = model_info(model_id)
     image_name = stage_input(image_path) if mode == "i2v" and image_path else ""
     video_name = prepare_source_video(video_path, model_id, seconds) if mode == "v2v" and video_path else ""
-    wf = build_workflow(model_id, prompt, style, seconds, seed, mode, image_name, video_name, strength)
+    src_w, src_h = 0, 0
+    if mode == "v2v" and video_path:
+        src_w, src_h = source_size(video_path)
+    elif mode == "i2v" and image_path:
+        src_w, src_h = source_size(image_path)
+    width, height = target_size(model_id, src_w, src_h)
+    wf = build_workflow(model_id, prompt, style, seconds, seed, mode, image_name, video_name, strength,
+                        width=width, height=height)
     client_id = uuid.uuid4().hex
     if on_progress:
         on_progress(0.06, "Queued")

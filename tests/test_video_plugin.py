@@ -79,7 +79,7 @@ class DownloadTests(unittest.TestCase):
         vg.MODELS["ltx-2b"]["files"] = self._saved
 
     def test_registry(self):
-        self.assertEqual(set(vg.MODELS), {"ltx-2b", "wan-1.3b"})
+        self.assertEqual(set(vg.MODELS), {"ltx-2b", "wan-1.3b", "wan-vace-1.3b"})
         self.assertIn("i2v", vg.MODELS["ltx-2b"]["modes"])
         self.assertNotIn("i2v", vg.MODELS["wan-1.3b"]["modes"])
         for m in self._saved:

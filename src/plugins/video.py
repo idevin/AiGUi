@@ -222,9 +222,14 @@ class VideoPlugin(Plugin):
          "choices": [{"value": k, "label": v["label"]} for k, v in vg.MODELS.items()]},
         {"key": "duration", "label": "Duration", "type": "choice", "default": "3",
          "choices": [{"value": d, "label": f"{d} s"} for d in vg.DURATIONS]},
-        {"key": "strength", "label": "Restyle strength", "type": "choice", "default": "0.6",
-         "choices": [{"value": "0.4", "label": "Light (0.4)"}, {"value": "0.6", "label": "Medium (0.6)"},
-                     {"value": "0.8", "label": "Strong (0.8)"}]},
+        {"key": "strength", "label": "Video restyle strength", "type": "choice", "default": "0.45",
+         "choices": [{"value": "0.25", "label": "Very light (0.25)"}, {"value": "0.35", "label": "Light (0.35)"},
+                     {"value": "0.45", "label": "Gentle (0.45)"}, {"value": "0.55", "label": "Medium (0.55)"},
+                     {"value": "0.6", "label": "Medium+ (0.6)"}, {"value": "0.7", "label": "Strong (0.7)"},
+                     {"value": "0.8", "label": "Very strong (0.8)"}, {"value": "0.9", "label": "Maximum (0.9)"}],
+         "help": "How much an attached video is changed when restyling it. Lower values keep more of the "
+                 "original video (composition, subjects, motion); higher values change it more and may "
+                 "invent new details."},
         {"key": "enhance", "label": "Enhance prompt", "type": "bool", "default": True,
          "help": "Let the chat model turn your request into a detailed English video prompt before generating"},
     )
