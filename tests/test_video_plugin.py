@@ -202,7 +202,14 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(wf["10"]["inputs"]["sigmas"], ["13", 1])
         for mode in ("t2v", "v2v"):
             wf = vg.build_workflow("wan-1.3b", "a cat", "pixel", 5, 7, mode, "", "vid.mp4", 0.6)
-            self.assertIn("WanImageToVideo", vg.workflow_classes(wf))
+            self.assertNotIn("WanImageToVideo", vg.workflow_classes(wf))
+            self.assertEqual(wf["10"]["inputs"]["positive"], ["3", 0])
+            self.assertEqual(wf["10"]["inputs"]["negative"], ["4", 0])
+            if mode == "t2v":
+                self.assertIn("EmptyHunyuanLatentVideo", vg.workflow_classes(wf))
+                self.assertEqual(wf["10"]["inputs"]["latent_image"], ["5", 0])
+            else:
+                self.assertEqual(wf["10"]["inputs"]["latent_image"], ["6", 0])
             if mode == "v2v":
                 self.assertEqual(wf["10"]["inputs"]["denoise"], 0.6)
         wf = vg.build_workflow("ltx-2b", "a cat", "pixel", 3, 7)

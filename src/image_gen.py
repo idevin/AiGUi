@@ -452,10 +452,19 @@ def _format_status_error(messages):
     return ""
 
 
-def _first_image(outputs):
-    for node in outputs.values():
+def _first_image(outputs, preferred_nodes=("9", "7")):
+    """The generated image from SaveImage; never a loader/preview entry (type "input"/"temp")."""
+    if not isinstance(outputs, dict):
+        return None
+    ids = [str(n) for n in preferred_nodes if str(n) in outputs]
+    ids += [nid for nid in outputs if nid not in ids]
+    for nid in ids:
+        node = outputs.get(nid)
+        if not isinstance(node, dict):
+            continue
         for im in node.get("images") or []:
-            if im.get("filename"):
+            if (isinstance(im, dict) and im.get("filename")
+                    and str(im.get("type", "output") or "output") == "output"):
                 return im
     return None
 

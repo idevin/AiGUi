@@ -443,16 +443,15 @@ def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denois
         latent = ["6", 0]
         denoise = float(denoise)
     else:
-        latent = None
+        # Wan 2.1 T2V: the official ComfyUI template uses an empty Hunyuan/Wan latent and feeds the
+        # plain text conditioning straight into KSampler (WanImageToVideo is the I2V conditioning node).
+        wf["5"] = {"class_type": "EmptyHunyuanLatentVideo", "inputs": {
+            "width": w, "height": h, "length": length, "batch_size": 1}}
+        latent = ["5", 0]
         denoise = 1.0  # text-to-video starts from an empty latent: denoise must be full
-    wf["5"] = {"class_type": "WanImageToVideo", "inputs": {
-        "positive": ["3", 0], "negative": ["4", 0], "vae": ["12", 0],
-        "width": w, "height": h, "length": length, "batch_size": 1}}
-    if latent is None:
-        latent = ["5", 2]
     wf["10"] = {"class_type": "KSampler", "inputs": {
         "model": ["8", 0], "seed": int(seed), "steps": info["steps"], "cfg": 6.0,
-        "sampler_name": "uni_pc", "scheduler": "simple", "positive": ["5", 0], "negative": ["5", 1],
+        "sampler_name": "uni_pc", "scheduler": "simple", "positive": ["3", 0], "negative": ["4", 0],
         "latent_image": latent, "denoise": denoise}}
     wf["11"] = {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["12", 0]}}
     return _save_tail(wf, "11", fps, prefix)
@@ -570,11 +569,36 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
 
 # ------------------------------------------------------------------ generation
 
-def _first_video(outputs):
-    for node in outputs.values():
+def _saved_outputs(outputs, preferred_node=None):
+    """Yield ComfyUI history output entries that were written by a save node.
+
+    ComfyUI 0.46 also reports loader nodes (LoadVideo, ...) in history outputs with
+    type "input", and previews use type "temp". Only type "output" is a generated result.
+    The preferred save node (if given) is yielded first, whatever the dict order.
+    """
+    if not isinstance(outputs, dict):
+        return
+    ids = list(outputs)
+    if preferred_node is not None and str(preferred_node) in outputs:
+        ids.remove(str(preferred_node))
+        ids.insert(0, str(preferred_node))
+    for nid in ids:
+        node = outputs.get(nid)
+        if isinstance(node, dict):
+            yield nid, node
+
+
+def _is_saved(item):
+    return isinstance(item, dict) and str(item.get("type", "output") or "output") == "output"
+
+
+def _first_video(outputs, preferred_node="91"):
+    """The generated video from SaveVideo (node 91); never the LoadVideo source (type "input")."""
+    for _nid, node in _saved_outputs(outputs, preferred_node):
         for key in ("images", "video", "gifs", "videos"):
             for im in node.get(key) or []:
-                if isinstance(im, dict) and str(im.get("filename", "")).lower().endswith((".mp4", ".webm", ".mkv", ".mov")):
+                if (_is_saved(im)
+                        and str(im.get("filename", "")).lower().endswith((".mp4", ".webm", ".mkv", ".mov"))):
                     return im
     return None
 

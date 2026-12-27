@@ -622,11 +622,22 @@ def enhance_prompt(prompt, style="default", model="", mode="t2m", ollama=None, t
 
 # ------------------------------------------------------------------ generation
 
-def _first_audio(outputs):
-    for node in outputs.values():
+def _first_audio(outputs, preferred_node="11"):
+    """The generated audio from SaveAudio/SaveAudioMP3 (node 11); never a LoadAudio entry (type "input")."""
+    if not isinstance(outputs, dict):
+        return None
+    ids = list(outputs)
+    if str(preferred_node) in outputs:
+        ids.remove(str(preferred_node))
+        ids.insert(0, str(preferred_node))
+    for nid in ids:
+        node = outputs.get(nid)
+        if not isinstance(node, dict):
+            continue
         for key in ("audio", "audios"):
             for a in node.get(key) or []:
-                if isinstance(a, dict) and a.get("filename"):
+                if (isinstance(a, dict) and a.get("filename")
+                        and str(a.get("type", "output") or "output") == "output"):
                     return a
     return None
 
