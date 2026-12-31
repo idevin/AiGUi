@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Ollama Chat
+Name=AiGUi
 GenericName=Local AI Chat
 Comment=Chat with local Ollama models and analyse audio
 Exec=ollama-kde %U
@@ -8,7 +8,7 @@ Icon=ollama-kde
 Terminal=false
 Categories=Qt;KDE;Network;Chat;Utility;AudioVideo;Audio;
 MimeType=audio/x-wav;audio/wav;audio/flac;audio/mpeg;audio/ogg;audio/mp4;audio/x-m4a;
-Keywords=ollama;llm;ai;chat;qwen;llama;audio;loudness;lufs;
+Keywords=aigui;ollama;llm;ai;chat;qwen;llama;audio;loudness;lufs;
 StartupNotify=true
 StartupWMClass=ollama-kde
 SingleMainWindow=true

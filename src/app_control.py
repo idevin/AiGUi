@@ -435,7 +435,7 @@ def t_volume(a):
 # ---------- notify / open ----------
 def t_notify(a):
     _need("notify-send")
-    _run(["notify-send", "-a", "Ollama Chat", str(a.get("title") or "Ollama Chat"), str(a.get("body") or "")])
+    _run(["notify-send", "-a", "AiGUi", str(a.get("title") or "AiGUi"), str(a.get("body") or "")])
     return "Notification shown"
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ollama Chat: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
+"""AiGUi: a native KDE (Qt 6 / QML / Kirigami) client for a local Ollama server."""
 import hashlib
 import json
 from contextlib import contextmanager, nullcontext as _nullcontext
@@ -42,7 +42,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 APP_ID = "ollama-kde"
-APP_NAME = "Ollama Chat"
+APP_NAME = "AiGUi"
 HERE = Path(__file__).resolve().parent
 # App icon #13 (neon brain squircle). PNG first; the old SVG names are only a fallback for stale installs.
 ICON = next((p for p in (HERE / "ollama-kde.png", HERE.parent / "data" / "ollama-kde.png",
@@ -194,7 +194,7 @@ MUSIC = DATA / "music"
 migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
-    "You are an audio assistant inside the Ollama Chat desktop app (KDE). Reply in the user's language, briefly "
+    "You are an audio assistant inside the AiGUi desktop app (KDE). Reply in the user's language, briefly "
     "and to the point. You cannot hear audio: rely only on the local analysis JSON reports the user attaches "
     "(BS.1770 loudness in LUFS, true peak, clipping, RMS, dynamics, noise floor, silence, spectrum, tempo, key, "
     "transcribed speech). Never invent values that are not in the report; if an estimate is unreliable (e.g. low "

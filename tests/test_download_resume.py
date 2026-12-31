@@ -8,6 +8,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -190,15 +191,29 @@ class ResumeTests(unittest.TestCase):
     def test_dns_failure_waits(self):
         vg.MODELS["ltx-2b"]["files"] = [{"name": "v.safetensors", "dir": "checkpoints",
                                          "url": "http://nonexistent.invalid/v", "size": len(PAYLOAD)}]
+        # Some networks resolve unknown .invalid names; simulate a DNS failure deterministically.
+        original = socket.getaddrinfo
+
+        def resolve(host, *args, **kwargs):
+            if host in ("nonexistent.invalid", b"nonexistent.invalid"):
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            return original(host, *args, **kwargs)
+
         d = vg.Downloader()
-        d.start("ltx-2b")
-        self.assertTrue(self._wait_state(d, "waiting_network", 15), d.snapshot())
-        t0 = time.monotonic()
-        d.cancel()
-        d.wait(2)
-        self.assertFalse(d.running)
-        self.assertLess(time.monotonic() - t0, 1.0)
-        self.assertEqual(d.state, "cancelled")
+        with mock.patch.object(socket, "getaddrinfo", side_effect=resolve):
+            try:
+                d.start("ltx-2b")
+                self.assertTrue(self._wait_state(d, "waiting_network", 15), d.snapshot())
+                t0 = time.monotonic()
+                d.cancel()
+                d.wait(2)
+                self.assertFalse(d.running)
+                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertEqual(d.state, "cancelled")
+            finally:
+                if d.running:
+                    d.cancel()
+                    d.wait(2)
 
     def test_cancel_while_waiting_is_prompt(self):
         for mod, cls, model, name in self._cases():

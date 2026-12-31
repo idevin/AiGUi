@@ -1,4 +1,4 @@
-"""Local DSP executor for Ollama Chat processing plans.
+"""Local DSP executor for AiGUi processing plans.
 
 Plans use the audio_* whitelist. Effects are applied with ffmpeg, numpy and scipy
 on this computer. The source file is never overwritten.

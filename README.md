@@ -1,6 +1,6 @@
 <p align="center"><img src=".github/assets/readme-header.jpg" alt="AiGUi header" width="100%"></p>
 
-# AiGUi: Ollama Chat for KDE (ollama-kde)
+# AiGUi: local AI for KDE (ollama-kde)
 
 Native KDE (Qt 6 / QML / Kirigami, PySide6) chat client for a local [Ollama](https://ollama.com) server.
 
@@ -105,7 +105,7 @@ Download `ollama-kde_*_all.deb` from [Releases](https://github.com/idevin/AiGUi/
 
 ## Usage
 
-Run `ollama-kde` or start **Ollama Chat** from the KDE menu. Ollama must be running
+Run `ollama-kde` or start **AiGUi** from the KDE menu. Ollama must be running
 (`ollama serve`) with at least one model pulled (e.g. `ollama pull qwen3:8b`).
 
 - Ollama URL: `OLLAMA_CHAT_URL` (default `http://127.0.0.1:11434`)

@@ -3,7 +3,7 @@
   <id>io.github.idevin.AiGUi</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Ollama Chat</name>
+  <name>AiGUi</name>
   <summary>Native KDE chat client for a local Ollama server</summary>
   <developer id="io.github.idevin">
     <name>Ilya</name>

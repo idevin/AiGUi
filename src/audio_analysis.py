@@ -1,4 +1,4 @@
-"""Local audio analysis for Ollama Chat (AiGUi).
+"""Local audio analysis for AiGUi.
 
 Everything runs on this computer: ffprobe/ffmpeg (decoding), numpy/scipy
 (ITU-R BS.1770 loudness, peaks, spectrum), librosa (tempo, key) when

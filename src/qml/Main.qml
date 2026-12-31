@@ -6,7 +6,7 @@ import AiGUi 1.0
 
 Kirigami.ApplicationWindow {
     id: root
-    title: "Ollama Chat"
+    title: "AiGUi"
     width: Kirigami.Units.gridUnit * 64
     height: Kirigami.Units.gridUnit * 42
     minimumWidth: Kirigami.Units.gridUnit * 32
