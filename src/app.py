@@ -41,6 +41,7 @@ import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import task_state  # noqa: E402
 import skill_context as sctx  # noqa: E402
+import vision  # noqa: E402
 import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
@@ -459,6 +460,7 @@ class Worker(QObject):
     topicDone = Signal(str, str)  # chat id, generated topic ("" on failure)
     libraryDone = Signal(int, str, object)  # token, chat id, library dict
     libraryExtracted = Signal(str, str)  # video path, audio path or error
+    chatPrepared = Signal(str, object)
 
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
@@ -999,6 +1001,9 @@ class Backend(QObject):
         # Auto topic: chat id -> fallback title shown until the generated topic arrives.
         self._topic_pending = {}
         self.worker.topicDone.connect(self._on_topic_done)
+        self.worker.chatPrepared.connect(self._on_chat_prepared)
+        self._chat_prep = None
+        self._chat_preps = {}
         self._video_downloader = vg.Downloader(on_change=lambda snap: self.worker.videoDownload.emit(snap))
         self._image_model = "flux-schnell"
         self._image_size = "1024"
@@ -2546,7 +2551,16 @@ class Backend(QObject):
                     block += "\n" + c["content"]
                     if c.get("truncated"):
                         block += "\n[truncated]"
-                hist.append({"role": "user", "content": block})
+                media = vision.media_of(m)
+                if media:
+                    if media[0]["type"] == "image":
+                        block += "\n[Actual attachment type: a single still image, not a video or moving footage.]"
+                    else:
+                        block += "\n[Actual attachment type: a video file.]"
+                entry = {"role": "user", "content": block}
+                if media:
+                    entry[vision.FIELD] = media
+                hist.append(entry)
                 continue
             if kind == "folder":
                 card = m.get("card") or {}
@@ -2576,7 +2590,11 @@ class Backend(QObject):
                 if state == "done" and c.get("path"):
                     note += f" | file: {c['path']}"
                 note += "]"
-                hist.append({"role": "assistant", "content": note})
+                entry = {"role": "assistant", "content": note}
+                media = vision.media_of(m)
+                if media:
+                    entry[vision.FIELD] = media
+                hist.append(entry)
                 continue
             if m["msgRole"] not in ("user", "assistant") or m.get("errorText"):
                 continue
@@ -2586,11 +2604,175 @@ class Backend(QObject):
                 st = {"proposed": "proposed, waiting for confirmation", "done": "executed", "failed": "failed",
                       "rejected": "rejected by the user", "running": "running"}.get(plan.get("state"), "")
                 content = (content + f"\n\n[Processing plan: {st}]\n" + aplan.plan_summary(plan)).strip()
-            if content:
-                hist.append({"role": m["msgRole"], "content": content})
+            media = vision.media_of(m) if kind in ("text", "image") and m["msgRole"] == "user" else []
+            if content or media:
+                entry = {"role": m["msgRole"], "content": content}
+                if media:
+                    entry[vision.FIELD] = media
+                hist.append(entry)
         return hist, has_audio
 
+    # ---------- background preparation: visual attachments and GPU memory ----------
+    @staticmethod
+    def _chat_preparation_enabled():
+        if os.environ.get("AIGUI_CHAT_PREPARATION") == "1":
+            return True
+        if os.environ.get("AIGUI_CHAT_PREPARATION") == "0":
+            return False
+        if os.environ.get("PYTEST_CURRENT_TEST") or ig._running_under_tests():
+            return False
+        return True
+
+    def _vision_cache(self):
+        if Path(DATA) != Path(AIGUI_HOME) / "data":
+            return Path(DATA) / "vision-cache"
+        return Path(AIGUI_HOME) / "cache" / "ollama-kde" / "vision"
+
+    def _vision_preferred(self):
+        preferred = os.environ.get("AIGUI_VISION_FALLBACK_MODEL", "").strip()
+        try:
+            saved = json.loads(Path(SETTINGS).read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("vision_fallback_model"):
+                return saved["vision_fallback_model"]
+        except (OSError, ValueError):
+            pass
+        return preferred or None
+
+    def _chat_vram_allowed(self):
+        """Don't unload models while another chat or a media job is using them."""
+        if self._comfy_jobs_active():
+            return False
+        others = []
+        for cid, sess in self._bg.items():
+            if cid != self._route_cid:
+                others.append(sess.get("state") or {})
+        if self._route_cid:
+            others.append(getattr(self, "_route_saved_state", None) or {})
+        if self._analysis_chats:
+            return False
+        for st in others:
+            if any(st.get(k) for k in ("_reply", "_chat_prep", "_translate_cancel", "_chat_wait_active", "_pending")):
+                return False
+        return True
+
+    def _cancel_chat_prep(self):
+        prep = getattr(self, "_chat_prep", None)
+        if not prep:
+            return False
+        prep["cancel"].set()
+        self._chat_prep = None
+        getattr(self, "_chat_preps", {}).pop(prep["token"], None)
+        return True
+
+    def _begin_chat_prep(self, body):
+        self._restart_silent = False
+        self._body = dict(body)
+        self._buf = b""
+        self._aborted = False
+        self._stream_done = False
+        self._t0 = time.time()
+        token = uuid.uuid4().hex
+        cancel = threading.Event()
+        cid = self._active_cid()
+        prep = {"token": token, "cancel": cancel, "cid": cid}
+        self._chat_prep = prep
+        if not hasattr(self, "_chat_preps"):
+            self._chat_preps = {}
+        self._chat_preps[token] = cid
+        self._set_busy(True)
+        self._set_waiting(True)
+
+        snapshot = json.loads(json.dumps(body))
+        base, comfy = OLLAMA, ig.DEFAULT_URL
+        cache = self._vision_cache()
+        preferred = self._vision_preferred()
+        manage = self._chat_vram_allowed()
+        w = self.worker
+
+        def job():
+            result = {}
+            try:
+                with vision._prep_lock:
+                    vision.check(cancel)
+                    work = dict(snapshot)
+                    initial = bool(work.pop("_prepare_chat", False))
+                    model = work.get("model") or ""
+                    media = vision.has_media(work.get("messages"))
+
+                    def free(target):
+                        if manage:
+                            return vision.free_for_chat(target, base, comfy, cancel=cancel)
+                        return []
+
+                    direct = True
+                    if media:
+                        direct = "vision" in vision.capabilities(model, base)
+                    if initial and direct:
+                        free(model)
+                    if media:
+                        work = vision.prepare(work, base, cache=cache, preferred=preferred, cancel=cancel,
+                                              free=(lambda target: free(target)) if manage else None)
+                    if initial and not direct:
+                        free(model)
+                    vision.check(cancel)
+                    result = {"body": work}
+            except vision.Cancelled:
+                result = {"cancelled": True}
+            except vision.Offline as e:
+                result = {"offline": str(e)}
+            except Exception as e:
+                result = {"error": str(e) or e.__class__.__name__}
+            try:
+                w.chatPrepared.emit(token, result)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=job, daemon=True, name="chat-prepare").start()
+
+    def _on_chat_prepared(self, token, result):
+        cid = getattr(self, "_chat_preps", {}).pop(token, None)
+        if cid is None or cid in self._deleted_ids:
+            return
+        if cid != self._active_cid() and cid not in self._bg:
+            return
+        with self._route_to(cid if cid in self._bg else ""):
+            prep = getattr(self, "_chat_prep", None)
+            if not prep or prep["token"] != token:
+                return
+            self._chat_prep = None
+            if result.get("cancelled") or prep["cancel"].is_set():
+                return
+            if "body" in result:
+                work = result["body"]
+                self._turn_messages = list(work.get("messages") or [])
+                if self.msgs.items and self.msgs.items[-1].get("msgRole") == "assistant" \
+                        and (self.msgs.items[-1].get("msgText") or "").startswith("Waiting for connection to Ollama"):
+                    self.msgs.update_last(msgText="", segments=[])
+                self._start(work)
+            elif result.get("offline"):
+                self._wait_then_resume_chat()
+            else:
+                err = result.get("error") or "Could not prepare the chat request"
+                if self.msgs.items:
+                    self.msgs.update_last(streaming=False, errorText=err)
+                self._set_waiting(False)
+                self._set_busy(False)
+                if not self._tasks_closing:
+                    self._task_drop(f"chat-{self._active_cid()}")
+                self._persist()
+                self.errorOccurred.emit(err)
+                self.replyFinished.emit("", err)
+
     def _start(self, body):
+        self._cancel_chat_prep()
+        if body.get("_prepare_chat") or vision.has_media(body.get("messages")):
+            if self._chat_preparation_enabled():
+                self._begin_chat_prep(body)
+                return
+            body = dict(body)
+            body.pop("_prepare_chat", None)
+            body["messages"] = [{k: v for k, v in m.items() if k != vision.FIELD}
+                                for m in body.get("messages") or []]
         self._restart_silent = False
         self._body = body
         self._buf, self._content, self._thinking, self._err = b"", "", "", ""
@@ -2878,6 +3060,9 @@ class Backend(QObject):
     def _abort_stream_silent(self):
         """Abort the current stream without marking the assistant message as stopped."""
         self._cancel_pending(mark_stopped=False)
+        if self._cancel_chat_prep():
+            self._set_waiting(False)
+            self._set_busy(False)
         if self._reply is None:
             return
         self._restart_silent = True
@@ -2896,6 +3081,21 @@ class Backend(QObject):
         # Audio plan tools only for audio work; desktop requests like "pause music" go to app tools.
         use_tools = has_audio or (bool(TOOL_HINT.search(query)) and not app_tools)
         system = SYSTEM_AUDIO if has_audio else ""
+        system = (system + "\n\n" + vision.system_skills(self._plugins)).strip()
+        attachment_facts = []
+        for h in history:
+            for e in h.get(vision.FIELD) or []:
+                fact = (f'"{e["name"]}" is ' + ("a generated " if e.get("generated") else "an attached ")
+                        + ("single still image, not a video." if e["type"] == "image" else "video."))
+                if fact not in attachment_facts:
+                    attachment_facts.append(fact)
+        if attachment_facts:
+            system += "\n\nVisual attachments in this chat: " + " ".join(attachment_facts[-6:])
+            system += (" The actual attachment types override any wording in the user's (possibly enhanced) prompt "
+                       "that calls a still image a video or video material. For a still image, analyze only what is "
+                       "visible and do not invent motion from other frames. These attachment notes are internal context: do not repeat them "
+                       "or start your answer by stating whether the attachment is an image or a video.")
+        history = vision.select(history, query)
         if use_tools:
             system = (system + "\n\n" + SYSTEM_TOOLS).strip()
         if app_tools:
@@ -2912,7 +3112,7 @@ class Backend(QObject):
                           "uid": uuid.uuid4().hex[:10], "toolLog": []})
         self._persist()
         body = {"model": self._current_model, "messages": history, "stream": True,
-                "think": self._think}
+                "think": self._think, "_prepare_chat": True}
         tools = []
         if use_tools:
             tools.extend(aplan.ollama_tools())
@@ -3388,6 +3588,9 @@ class Backend(QObject):
         self._stop_stems()
         if hasattr(self, "_stem_player") and self._stem_player is not None:
             self._stem_player.stop()
+        if self._cancel_chat_prep():
+            self._finish_chat_wait_stopped()
+            return
         if getattr(self, "_chat_wait_active", False):
             self._chat_wait_active = False
             self._chat_wait_token += 1
@@ -3408,7 +3611,7 @@ class Backend(QObject):
         "_music_cancel", "_music_waiting", "_stems_cancel", "_stems_waiting", "_chat_wait_active", "_chat_wait_token", "_chat_wait_step",
         "_chat_wait_line", "_thinking_prefix", "_answer_prefix", "_agent_steps", "_project_tools_on",
         "_app_tools_on", "_turn_messages", "_deferred_image", "_usage", "_waiting",
-        "_plan_running", "_plan_chat_id", "_busy",
+        "_plan_running", "_plan_chat_id", "_busy", "_chat_prep",
     )
 
     def _idle_run_state(self):
@@ -3422,6 +3625,7 @@ class Backend(QObject):
             "_thinking_prefix": "", "_answer_prefix": "", "_agent_steps": 0, "_project_tools_on": False,
             "_app_tools_on": False, "_turn_messages": None, "_deferred_image": "", "_usage": {},
             "_waiting": False, "_plan_running": False, "_plan_chat_id": "", "_busy": False,
+            "_chat_prep": None,
         }
 
     def _snapshot_run_state(self):
@@ -3924,7 +4128,8 @@ class Backend(QObject):
         self._comfy_online = True
         self.imageGenChanged.emit()
         self._ensure_chat()
-        self.msgs.append({"msgRole": "user", "msgText": prompt, "segments": [], "isNew": True})
+        if not getattr(self, "_reuse_image_user_message", False):
+            self.msgs.append({"msgRole": "user", "msgText": prompt, "segments": [], "isNew": True})
         uid = uuid.uuid4().hex[:10]
         dest = IMAGES / f"{uid}.png"
         self._bind_uid(uid)
@@ -3944,6 +4149,13 @@ class Backend(QObject):
         model_id, size, steps = self._image_model, self._image_size, int(self._image_steps)
         refine = self._image_refine
         chat_model = self._current_model
+        image_refs = []
+        if getattr(self, "_reuse_image_user_message", False) and chat_model and self._chat_preparation_enabled():
+            ref_sel = sctx.select_references(self.msgs.items, prompt, want=("image",))
+            for ref_path in (ref_sel.get("images") or [])[:2]:
+                image_refs.append({"type": "image", "path": ref_path, "name": Path(ref_path).name})
+            if image_refs:
+                refine = True
         self._task_put({"id": f"image-{uid}", "type": "image", "chat_id": self._active_cid(), "uid": uid,
                         "prompt": prompt, "model": model_id, "size": size, "steps": steps,
                         "refine": bool(refine), "chat_model": chat_model, "context": image_ctx})
@@ -3954,7 +4166,10 @@ class Backend(QObject):
                 used = prompt
                 if refine:
                     w.progress.emit(uid, 0.02, "Refining the prompt")
-                    used, ok = ig.refine_prompt(prompt, chat_model, context=image_ctx)
+                    if image_refs:
+                        used, ok = ig.refine_prompt(prompt, chat_model, context=image_ctx, reference=image_refs)
+                    else:
+                        used, ok = ig.refine_prompt(prompt, chat_model, context=image_ctx)
                     if ok:
                         i, c = self._card(uid)
                         if c is not None:
@@ -4150,7 +4365,40 @@ class Backend(QObject):
             parts.append(note)
         return "\n\n".join(parts)
 
+    def _maybe_image_turn(self, text):
+        """Route an explicit request for a new image based on an attached image to the Image skill."""
+        if not text or not self._plugins.enabled("image"):
+            return False
+        targets = plug_video.attached_generation_targets(text)
+        if "image" not in targets:
+            return False
+        if "video" in targets and self._plugins.enabled("video"):
+            return False
+        images, videos, _audios = self._turn_attachments()
+        if videos:
+            return False
+        if not images:
+            sel = sctx.select_references(self.msgs.items, sctx.fix_skill_typos(text), want=("image",))
+            images = list(sel.get("images") or [])
+        if not images:
+            return False
+        self._reuse_image_user_message = True
+        try:
+            self.generateImage(text)
+        finally:
+            self._reuse_image_user_message = False
+        return True
+
     def _maybe_video_turn(self, text):
+        if self._plugins.enabled("image"):
+            targets = plug_video.attached_generation_targets(text)
+            if targets == ["image"] or (targets and "image" in targets and not self._plugins.enabled("video")):
+                images, videos, _ = self._turn_attachments()
+                if not images and not videos:
+                    sel = sctx.select_references(self.msgs.items, sctx.fix_skill_typos(text), want=("image",))
+                    images = list(sel.get("images") or [])
+                if images and not videos:
+                    return self._maybe_image_turn(text)
         if not self._plugins.enabled("video"):
             return False
         images, videos, audios = self._turn_attachments()
@@ -4251,6 +4499,8 @@ class Backend(QObject):
     def _run_video_job(self, job):
         uid, dest, cancel = job["uid"], Path(job["dest"]), self._video_cancel
         w = self.worker
+        visual_enabled = self._chat_preparation_enabled()
+        visual_vram = visual_enabled and self._comfy_jobs_active() <= 1
 
         def prog(frac, stage):
             w.videoProgress.emit(uid, float(frac), str(stage))
@@ -4270,9 +4520,20 @@ class Backend(QObject):
                     enhanced = False
                     if job.get("enhance") and job.get("chat_model"):
                         prog(0.01, "Enhancing the prompt…")
+                        visual = {}
+                        if visual_enabled:
+                            ref = job.get("image") if job["kind"] == "i2v" else job.get("video") if job["kind"] == "v2v" else ""
+                            if ref:
+                                visual["reference"] = [{"type": "image" if job["kind"] == "i2v" else "video",
+                                                        "path": ref, "name": Path(ref).name}]
+                            if visual_vram:
+                                try:
+                                    vision.free_for_chat(job["chat_model"], OLLAMA, ig.DEFAULT_URL, cancel=cancel)
+                                except vision.Cancelled:
+                                    raise vg.VideoCancelled("cancelled")
                         used, enhanced = vg.enhance_prompt(job["prompt"], job["style"], job["chat_model"],
                                                            mode=job["kind"], cancel=cancel,
-                                                           context=job.get("context") or "")
+                                                           context=job.get("context") or "", **visual)
                     prog(0.03, "Generating video…")
                     res = vg.generate(used, dest, model_id=job["model"], style=job["style"],
                                       seconds=job["seconds"], mode=job["kind"], image_path=job["image"],
@@ -4728,10 +4989,28 @@ class Backend(QObject):
         self.enhanceChanged.emit()
         model = self._current_model
         w = self.worker
+        extra = {}
+        if self._chat_preparation_enabled():
+            staged = list(self._staged_attachments.get(cid) or [])
+            attachments = []
+            for e in staged:
+                if e.get("kind") in ("image", "video"):
+                    attachments.append({"type": e["kind"], "path": e.get("path"), "name": e.get("name") or ""})
+            if not staged:
+                # An attachment sent on its own just before the draft belongs to the next request.
+                trailing = []
+                for m in reversed(self.msgs.items):
+                    if m.get("msgRole") == "user" and (m.get("kind") or "text") in ("file", "image", "audio", "folder"):
+                        trailing[0:0] = vision.media_of(m)
+                    else:
+                        break
+                attachments = trailing
+            if attachments:
+                extra["attachments"] = attachments
 
         def job():
             try:
-                out = pe.enhance(draft, model, cancel=cancel)
+                out = pe.enhance(draft, model, cancel=cancel, **extra)
                 w.enhanceDone.emit(token, True, out, "")
             except pe.EnhanceCancelled:
                 w.enhanceDone.emit(token, False, "", "cancelled")

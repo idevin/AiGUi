@@ -168,7 +168,7 @@ def abort_active(cancel=None):
             pass
 
 
-def enhance(draft, model, cancel=None, base=None, timeout=MEDIA_TIMEOUT):
+def enhance(draft, model, cancel=None, base=None, timeout=MEDIA_TIMEOUT, attachments=None):
     """Return the enhanced prompt. Raises EnhanceCancelled or EnhanceError."""
     draft = (draft or "").strip()
     if not draft:
@@ -177,7 +177,45 @@ def enhance(draft, model, cancel=None, base=None, timeout=MEDIA_TIMEOUT):
         raise EnhanceError("No model selected")
     if cancel is not None and cancel.is_set():
         raise EnhanceCancelled()
-    body = {"model": model, "stream": True, "think": False, "messages": build_messages(draft),
+    messages = build_messages(draft)
+    if attachments:
+        import vision
+        notes, encoded = [], []
+        url_base = (base or OLLAMA_URL).rstrip("/")
+        try:
+            direct = "vision" in vision.capabilities(model, url_base)
+        except Exception:
+            direct = False
+        for a in attachments[:4]:
+            typ = a.get("type")
+            if typ not in ("image", "video"):
+                continue
+            name = a.get("name") or ""
+            label = "a single still image, not a video" if typ == "image" else "a video"
+            notes.append(f'The source attachment "{name}" is {label}.')
+            try:
+                frames = vision._encoded(a, vision.default_cache(), cancel)
+                if direct and len(encoded) + len(frames) <= vision.MAX_IMAGES:
+                    encoded.extend(b for _, b in frames)
+                elif not direct:
+                    caption, _vm = vision._caption(a, frames, url_base, model, None, vision.default_cache(), cancel)
+                    if caption:
+                        notes.append("Visual description of this source: " + caption)
+            except vision.Cancelled:
+                raise EnhanceCancelled()
+            except Exception:
+                pass
+        if notes:
+            messages[0] = dict(messages[0])
+            messages[0]["content"] += (
+                "\n- Describe attached source files according to their actual types. "
+                "A still image is an image even if its file name or folder mentions a video or a frame. "
+                "The user may still request a new video as the output. Preserve the user's original action request.")
+            messages[1] = dict(messages[1])
+            messages[1]["content"] += "\n\nSource attachments:\n" + "\n".join(notes)
+            if encoded:
+                messages[1]["images"] = encoded
+    body = {"model": model, "stream": True, "think": False, "messages": messages,
             "options": {"temperature": 0.4}}
     url = (base or OLLAMA_URL).rstrip("/") + "/api/chat"
     resp = None

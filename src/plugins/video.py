@@ -124,6 +124,206 @@ def is_edit_request(text, has_video):
     return bool(EDIT_RE.search(text or "") and vg.parse_edit(text))
 
 
+# Explicit generation requests with an attached reference image.
+_X_VERB = re.compile(
+    r"\b(?:create|generate|make|render|produce|draw|paint|illustrate|build|design|"
+    r"создай(?:те)?|создать|сгенерируй(?:те)?|сгенерировать|сгенери|сгенерь|"
+    r"сделай(?:те)?|сделать|нарисуй(?:те)?|нарисовать|изобрази(?:те)?|отрендери(?:те)?|отрендерить|"
+    r"сформируй|подготовь)\b", re.I)
+_X_VIDEO = re.compile(
+    r"(?:videos?|clips?|movies?|animations?|reels?|gifs?|видео(?:ролик\w*|клип\w*)?|ролик\w*|клип\w*|"
+    r"анимаци\w*|мультик\w*|мультфильм\w*|фильм\w*)$", re.I)
+_X_IMAGE = re.compile(
+    r"(?:images?|pictures?|photos?|photographs?|illustrations?|drawings?|artworks?|paintings?|pics?|"
+    r"wallpaper\w*|posters?|изображени\w*|картин\w*|фото\w*|иллюстраци\w*|рисун\w*|постер\w*|арт)$", re.I)
+_X_STOP = set("""
+of from using with based on in into to for like about that which where by as without is are
+из по на в во с со используя для о об про где который которая которое которые в которых как
+мне_stop
+""".split())
+_X_BLOCK = re.compile(
+    r"\b(?:write|explain|describe|tell|suggest|recommend|discuss|compare|translate|list|outline|"
+    r"how\s+(?:do|can|to|would|does)|what|why|which|whether|"
+    r"don't|do\s+not|dont|never|not|without|"
+    r"напиши\w*|написать|объясни\w*|объяснить|опиши\w*|описать|расскажи\w*|рассказать|"
+    r"посоветуй\w*|порекомендуй\w*|предложи\w*|переведи\w*|перечисли\w*|"
+    r"как|почему|зачем|не|без)\b", re.I)
+_X_CONDITIONAL = re.compile(r"^\s*(?:\d+[.)]\s*)?(?:if|если)\b", re.I)
+
+_X_TYPOS = {
+    "create": ["create"], "generate": ["generate"], "video": ["video"], "videos": ["videos"],
+    "image": ["image"], "images": ["images"], "picture": ["picture"], "pictures": ["pictures"],
+    "создай": ["создай"], "сделай": ["сделай"], "нарисуй": ["нарисуй"],
+    "видео": ["видео"], "изображение": ["изображение"], "изображения": ["изображения"],
+    "картинку": ["картинку"],
+}
+_X_PROTECT = set("""
+created creates creator creative crew generated generates generator generating generation
+render made make makeover виде видеокарта видеокарты видеокарту видеокарт видеосвязи видеосвязь
+видеограф видеографа видеоредактор видеоредактора видеокамера видеокамеры видел видела видев
+создана создан создано создание созданный созданная сделана сделан сделано сделанный
+изображениям изображений изображения изображениях изображением изображению
+образи образ образа imagine imagined imaginary images imagines imagine photographic
+picturesque picture's кредит кредиты сделать сделайте создайте нарисуйте
+""".split())
+
+
+def _x_fix(text):
+    t = sctx.fix_skill_typos(text or "")
+
+    def repl(m):
+        w = m.group(0)
+        low = w.lower().replace("ё", "е")
+        common = {"vedio": "video", "vedios": "videos", "vidoe": "video", "veideo": "video",
+                  "imgae": "image", "iamge": "image", "vidio": "video", "видио": "видео",
+                  "ведео": "видео", "видеа": "видео", "видeo": "видео"}
+        if low in common:
+            return common[low]
+        if len(low) < 5 or low in _X_PROTECT or low in _X_TYPOS or _x_kind(low):
+            return w
+        for canon in _X_TYPOS:
+            if abs(len(canon) - len(low)) > 1:
+                continue
+            if sctx._damerau(low, canon, 1) <= 1:
+                return canon
+        return w
+    return re.sub(r"[A-Za-zА-Яа-яЁё]+", repl, t)
+
+
+def _x_kind(word):
+    if _X_VIDEO.fullmatch(word):
+        return "video"
+    if _X_IMAGE.fullmatch(word):
+        return "image"
+    return ""
+
+
+def attached_generation_targets(text):
+    """Ordered explicit output types ('video', 'image') for a request with a reference image."""
+    t = _x_fix(text or "").lower().replace("ё", "е")
+    if not t.strip() or re.match(r"\s*/video\b", t):
+        return []
+    targets = []
+    clauses = re.split(r"(?<!\d)[.!?;]+(?=\s|$)|[.!?;]+\s|\n+", t)
+    for clause in clauses:
+        clause = re.sub(r"^\s*(?:\*\*)?\d+[.)]\s*", "", clause or "").replace("**", "").strip()
+        if not clause:
+            continue
+        for vm in _X_VERB.finditer(clause):
+            prefix = clause[:vm.start()]
+            # A new imperative joined by "and" / "then" starts its own instruction.
+            parts = re.split(r"(?:,|\b(?:and\s+then|then|and|и\s+затем|затем|потом|после\s+этого|и)\b)\s*", prefix)
+            local_prefix = parts[-1] if parts else prefix
+            # "write a script and ..." still writes text only if the second part isn't an imperative generation.
+            if _X_BLOCK.search(local_prefix):
+                continue
+            if _X_CONDITIONAL.search(clause) and not re.search(r"\b(?:then|затем)\b", prefix):
+                # Conditional adaptation advice in an enhanced prompt is not a separate request.
+                continue
+            if re.search(r"\b(?:how\s+to|how\s+(?:do|can|would)\s+i|можно\s+ли|как)\b", prefix):
+                continue
+            if len(parts) > 1 and re.search(
+                    r"\b(?:write|describe|explain|напиши|опиши|объясни)\b[^.]*\b(?:prompt|script|instructions|steps|"
+                    r"prompt|text|промпт\w*|сценари\w*|инструкци\w*|текст)\b", prefix):
+                continue
+
+            tail = clause[vm.end():]
+            # Cut off at the next generation verb so each verb owns its object.
+            nxt = _X_VERB.search(tail)
+            if nxt:
+                tail = tail[:nxt.start()]
+            verb = vm.group(0)
+            found = []
+            # Editing an existing picture ("make this image brighter") is not a request for new content.
+            if verb in ("make", "сделай", "сделайте", "сделать") and re.match(
+                    r"\s*(?:(?:the|this|that|my|attached|provided|эту|это|этот|этой|моя|мою)\s+)+"
+                    r"(?:image|picture|photo|video|clip|картин\w*|изображени\w*|фото\w*|видео|ролик\w*)\b"
+                    r"(?!\s+(?:into|a|an)\b)", tail):
+                continue
+            if verb in ("сделай", "сделайте", "сделать") and re.match(
+                    r"\s*(?:картин\w*|изображени\w*|фото\w*|видео|ролик\w*)\s+"
+                    r"(?:ярче|темнее|светлее|четче|больше|меньше|длиннее|короче|черно\w*|"
+                    r"контрастнее|резче|мягче|теплее|холоднее|более)\b", tail):
+                continue
+
+            conv = re.match(r"\s*(?:this|that|the|my|attached|provided)?\s*(?:attached\s+)?"
+                            r"(?:image|picture|photo|picture)?\s*(?:into|in)\s+(?:a\s+|an\s+)?([\w]+)", tail)
+            ru_conv = re.match(r"\s*(?:из|по|на\s+основе)\s+(?:(?:этого|этой|этим|прикрепленного|"
+                               r"прикрепленной|предоставленного|данного|моего|этой)\s+)*"
+                               r"(?:изображения|изображению|картинки|картинке|фото\w*|кадра|кадру|снимка|снимку)\s+", tail)
+            if ru_conv:
+                tail = tail[ru_conv.end():]
+            else:
+                en_src = re.match(r"\s*(?:from|using|based\s+on)\s+(?:this|the|my)?\s*"
+                                  r"(?:attached\s+|provided\s+)?(?:image|picture|photo|frame|screenshot)\s*,?\s+", tail)
+                if en_src:
+                    tail = tail[en_src.end():]
+
+            # "make this image into a video"
+            transform = re.match(
+                r"\s*(?:this|that|the|my)?\s*(?:(?:attached|provided)\s+)?(?:image|picture|photo|it)?\s+into\s+"
+                r"(?:a\s+|an\s+|the\s+)?(?:(?:new|short)\s+)?([\w]+)", tail)
+            if transform and _x_kind(transform.group(1)):
+                found.append(_x_kind(transform.group(1)))
+            else:
+                # Remove file names so an attached file name is not mistaken for the requested output.
+                clean = re.sub(r"\S+\.(?:png|jpe?g|webp|gif|bmp|mp4|webm|mov)\b", " ", tail)
+                tokens = re.findall(r"[\w]+|[/,:—–-]", clean, re.U)
+                idx = -1
+                for i, tok in enumerate(tokens[:9]):
+                    if tok == "," :
+                        break
+                    kind = _x_kind(tok)
+                    if kind:
+                        # "video frame" as a source description is unusual; keep direct reading.
+                        found.append(kind)
+                        idx = i
+                        break
+                    if tok in _X_STOP or tok in ("/", ":", "—", "–"):
+                        break
+                    if tok in ("prompt", "prompts", "script", "description", "story", "plan", "instructions",
+                               "music", "song", "audio", "text", "сценар", "сценарий", "промпт", "описание",
+                               "текст", "музыку", "песню", "план", "инструкцию", "список", "list", "summary"):
+                        break
+                if idx >= 0:
+                    i = idx + 1
+                    while i < len(tokens):
+                        j = i
+                        if tokens[j] not in ("/", "or", "and", "или", "и", "либо"):
+                            break
+                        j += 1
+                        matched = False
+                        for k in range(j, min(len(tokens), j + 4)):
+                            kind = _x_kind(tokens[k])
+                            if kind:
+                                found.append(kind)
+                                i = k + 1
+                                matched = True
+                                break
+                            if tokens[k] not in ("a", "an", "the", "new", "some", "generation", "of", "series",
+                                                 "several", "генерацию", "генерация", "серию", "несколько",
+                                                 "новое", "новые", "новую", "new"):
+                                break
+                        if not matched:
+                            break
+            if not found and re.match(r"(?:draw|paint|illustrate|нарисуй|нарисовать|изобрази)", verb):
+                rest = tail.strip()
+                if not rest or not re.match(r"(?:a\s+|an\s+)?(?:conclusion|parallel|attention|вывод|параллел|внимание)\b", rest):
+                    found.append("image")
+            for kind in found:
+                if kind not in targets:
+                    targets.append(kind)
+    if "video" in targets:
+        return ["video"] + [x for x in targets if x != "video"]
+    return targets
+
+
+def attached_generation(text):
+    targets = attached_generation_targets(text)
+    return targets[0] if targets else ""
+
+
+
 def video_route(text, has_video=False, has_image=False):
     """Which Video skill mode a chat turn asks for: 't2v', 'i2v', 'v2v', 'edit', or '' for none."""
     t = sctx.fix_skill_typos(text or "").strip()
@@ -133,6 +333,12 @@ def video_route(text, has_video=False, has_image=False):
         if has_video:
             return "edit" if is_ffmpeg_edit(t) else "v2v"
         return "i2v" if has_image else "t2v"
+    if has_image and not has_video:
+        target = attached_generation(text or "")
+        if target == "video":
+            return "i2v"
+        if target == "image":
+            return ""
     info = is_info_request(t)
     if has_video:
         if info and not _EDIT_VERB_RE.search(t):

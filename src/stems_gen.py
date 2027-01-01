@@ -432,10 +432,16 @@ class StemsCancel(threading.Event):
 
 
 # ------------------------------------------------------------------ VRAM Management
-def free_vram(ollama_url=None, comfy_url=None):
+def free_vram(ollama_url=None, comfy_url=None, keep_models=(), free_comfy=True):
     """Unload Ollama models and free ComfyUI VRAM before running 7 GB Large models."""
     ollama = (ollama_url or OLLAMA_URL).rstrip("/")
     comfy = (comfy_url or COMFY_URL).rstrip("/")
+
+    def normal(name):
+        name = str(name or "")
+        return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+    keep = {normal(n) for n in keep_models if n}
+    released = []
 
     # 1. Ask Ollama for loaded models and unload each with keep_alive: 0
     try:
@@ -444,7 +450,7 @@ def free_vram(ollama_url=None, comfy_url=None):
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         for m in data.get("models") or []:
             name = m.get("name") or m.get("model")
-            if not name:
+            if not name or normal(name) in keep:
                 continue
             body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
             ureq = urllib.request.Request(
@@ -453,12 +459,15 @@ def free_vram(ollama_url=None, comfy_url=None):
             )
             try:
                 urllib.request.urlopen(ureq, timeout=5).read()
+                released.append(name)
             except Exception:
                 pass
     except Exception:
         pass
 
     # 2. Ask ComfyUI to unload models and free CUDA cache
+    if not free_comfy:
+        return released
     try:
         body = json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8")
         creq = urllib.request.Request(
@@ -468,6 +477,9 @@ def free_vram(ollama_url=None, comfy_url=None):
         urllib.request.urlopen(creq, timeout=5).read()
     except Exception:
         pass
+    else:
+        released.append("ComfyUI")
+    return released
 
 
 # ------------------------------------------------------------------ Waveform / Metrics

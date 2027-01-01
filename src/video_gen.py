@@ -661,7 +661,7 @@ V2V_ENHANCE_RULES = (
 
 
 def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, timeout=None, cancel=None,
-                   context=""):
+                   context="", reference=None):
     """Ask the local chat model to expand the request into an English video prompt.
 
     Returns (prompt, enhanced). The model does the rewriting: the request is translated into
@@ -681,10 +681,24 @@ def enhance_prompt(prompt, style="default", model="", mode="t2v", ollama=None, t
     context = (context or "").strip()
 
     system = ENHANCE_SYSTEM + (V2V_ENHANCE_RULES if mode == "v2v" else "")
+    visual_images, visual_note = [], ""
+    if reference:
+        import vision
+        try:
+            visual_images, visual_note = vision.reference_context(
+                reference, model, ollama or ig.OLLAMA_URL, cancel=cancel)
+        except vision.Cancelled:
+            raise VideoCancelled("cancelled")
+        except Exception:
+            visual_images, visual_note = [], ""
 
     def ask(ctx):
-        messages = [{"role": "system", "content": system},
-                    {"role": "user", "content": pe.media_user_message(prompt, ctx, header)}]
+        user = {"role": "user", "content": pe.media_user_message(prompt, ctx, header)}
+        if visual_note:
+            user["content"] += "\n\n" + visual_note
+        if visual_images:
+            user["images"] = list(visual_images)
+        messages = [{"role": "system", "content": system}, user]
         return pe.chat_text(messages, model, base=ollama or ig.OLLAMA_URL,
                             timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
                             cancel=cancel, cancelled_exc=VideoCancelled, kind="prompt", english=True,

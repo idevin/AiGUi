@@ -433,6 +433,15 @@ def refs_note(sel):
     origin = {"current": "attached with this request", "earlier-upload": "uploaded earlier in this chat",
               "earlier-generated": "generated earlier in this chat"}.get(sel.get("source"), "")
     note = f"Reference media ({origin}): {names}."
+    kinds = []
+    for e in refs:
+        if e.get("type") == "image":
+            kinds.append(f'{e["name"]} is a single still image, not a video')
+        elif e.get("type") == "video":
+            kinds.append(f'{e["name"]} is a video')
+    if kinds:
+        note += " Actual attachment type: " + "; ".join(kinds) + "."
+        note += " These actual file types take precedence over any conflicting description in the request."
     if len([e for e in refs if e["type"] == "image"]) > 1:
         note += (" Several reference photos are combined into one reference sheet; keep the person's "
                  "identity (face and body) consistent with them.")

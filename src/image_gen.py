@@ -261,7 +261,7 @@ IMAGE_REFINE_SYSTEM = (
 )
 
 
-def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None, context=""):
+def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None, context="", reference=None):
     """Rewrite the image request with the local Ollama chat model. Returns (text, used).
 
     The model does the rewriting (translation to English, visual detail, style). The original
@@ -271,13 +271,25 @@ def refine_prompt(prompt, model, ollama=OLLAMA_URL, timeout=None, context=""):
     if not prompt or not model:
         return prompt, False
     import prompt_enhancer as pe
+    visual_images, visual_note = [], ""
+    if reference:
+        try:
+            import vision
+            visual_images, visual_note = vision.reference_context(reference, model, ollama)
+        except Exception:
+            visual_images, visual_note = [], ""
     context = (context or "").strip()
 
     def ask(ctx):
         # The current request is always included; prior context is only optional background.
         user = pe.media_user_message(prompt, ctx) if ctx else prompt
+        user_msg = {"role": "user", "content": user}
+        if visual_note:
+            user_msg["content"] += "\n\n" + visual_note
+        if visual_images:
+            user_msg["images"] = list(visual_images)
         messages = [{"role": "system", "content": IMAGE_REFINE_SYSTEM + pe.MEDIA_FIDELITY_RULES},
-                    {"role": "user", "content": user}]
+                    user_msg]
         return pe.chat_text(messages, model, base=ollama, timeout=pe.MEDIA_TIMEOUT if timeout is None else timeout,
                             kind="prompt", english=True, cleaner=clean, options={"temperature": 0.5},
                             keep_alive=0)
