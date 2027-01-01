@@ -413,30 +413,66 @@ def free_vram(ollama_url=None, comfy_url=None):
 
 
 # ------------------------------------------------------------------ Waveform / Metrics
+SILENCE_LUFS = -70.0   # absolute gate of ITU-R BS.1770
+
+
+def _decode_stem(path):
+    meta = aa.probe(path)
+    # Keep the native sample rate so bass and high frequencies are measured as recorded.
+    sr = min(int(meta.get("sample_rate") or 44100), 96000)
+    ch = max(1, min(int(meta.get("channels") or 2), 2))
+    seconds = aa.MAX_SECONDS if float(meta.get("duration_s") or 0) > aa.MAX_SECONDS else None
+    x = aa.decode(path, sr, ch, seconds)
+    if x.ndim == 1:
+        x = x.reshape(-1, 1)
+    return meta, sr, x
+
+
+def stem_loudness(x, sr):
+    """Integrated loudness of a mono or stereo stem; None for a genuinely silent stem."""
+    if len(x) == 0:
+        return None
+    x = np.nan_to_num(np.asarray(x, dtype=np.float64), copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+    if x.ndim == 1:
+        x = x[:, None]
+    if len(x) < int(0.4 * sr):
+        # BS.1770 blocks are 400 ms; measure shorter clips without diluting them with silence.
+        y = x
+        from scipy.signal import lfilter
+        for coef in aa._k_weighting(sr):
+            y = lfilter(*coef, y, axis=0)
+        energy = float(np.mean(y ** 2, axis=0).sum())
+        value = -0.691 + 10 * math.log10(energy) if energy > 0 else None
+    else:
+        value = aa.integrated_loudness(x, sr)
+    if value is None or not math.isfinite(float(value)) or value <= SILENCE_LUFS:
+        return None
+    return float(value)
+
+
 def compute_peaks(path, bars=64):
     """Return normalized waveform peak bars [0..1] and basic loudness/peak info for UI cards."""
     try:
-        meta = aa.probe(path)
-        sr = min(int(meta.get("sample_rate") or 44100), 22050)
-        ch = max(1, min(int(meta.get("channels") or 2), 2))
-        x = aa.decode(path, sr, ch)
+        meta, sr, x = _decode_stem(path)
         if len(x) == 0:
-            return [0.0] * bars, None, None, float(meta.get("duration") or 0)
-        mono = x.mean(axis=1) if x.ndim == 2 else x
-        n = len(mono)
-        step = max(1, n // bars)
+            return [0.0] * bars, None, None, float(meta.get("duration_s") or 0)
+        # Use every channel: averaging would cancel opposite-phase stereo.
+        level = np.abs(x).max(axis=1)
+        n = len(level)
+        edges = np.linspace(0, n, bars + 1, dtype=int)
         peaks = []
         for i in range(bars):
-            seg = mono[i * step: min(n, (i + 1) * step)]
-            peaks.append(float(np.abs(seg).max()) if len(seg) else 0.0)
+            seg = level[edges[i]: max(edges[i + 1], min(n, edges[i] + 1))]
+            peaks.append(float(seg.max()) if len(seg) else 0.0)
+        lufs = stem_loudness(x, sr)
         m = max(peaks) or 1.0
-        peaks = [round(v / m, 3) for v in peaks]
-        lufs = aa.integrated_loudness(x, sr)
-        peak_db = aa.db(float(np.abs(x).max()))
-        dur = float(meta.get("duration") or (len(mono) / sr))
+        # Do not magnify residual noise of a silent stem into a full-size waveform.
+        peaks = [round(v / m, 3) for v in peaks] if lufs is not None else [0.0] * bars
+        peak_db = aa.db(float(level.max()))
+        dur = float(meta.get("duration_s") or (n / sr))
         return peaks, aa.r1(lufs, 1), aa.r1(peak_db, 1), round(dur, 2)
     except Exception:
-        return [0.15] * bars, None, None, 0.0
+        return [0.0] * bars, None, None, 0.0
 
 
 def _prepare_wav(input_path, temp_wav, cancel=None):
@@ -779,16 +815,20 @@ def validate_mix_plan(raw_plan, stem_names):
 def _compact_stem_metrics(path):
     """Analyze one stem with audio_analysis and return compact dict for the LLM prompt."""
     try:
-        rep = aa.analyze(path, fast=True)
-        loud = rep.get("loudness") or {}
-        spec = rep.get("spectrum") or {}
+        _, sr, x = _decode_stem(path)
+        if len(x) == 0:
+            raise StemsError("empty audio")
+        mono = x.mean(axis=1)
+        rms = float(np.sqrt(np.mean(x ** 2)))
+        peak = float(np.abs(x).max())
         return {
-            "lufs": loud.get("integrated_lufs"),
-            "peak_db": loud.get("sample_peak_db"),
-            "rms_db": loud.get("rms_db"),
-            "crest_db": loud.get("crest_factor_db"),
-            "centroid_hz": spec.get("centroid_hz"),
-            "bands_db": spec.get("bands_db") or {},
+            "lufs": aa.r1(stem_loudness(x, sr), 1),
+            "silent": stem_loudness(x, sr) is None,
+            "peak_db": aa.r1(aa.db(peak), 1),
+            "rms_db": aa.r1(aa.db(rms), 1),
+            "crest_db": aa.r1(aa.db(peak) - aa.db(rms), 1) if rms > 0 else None,
+            "loudness_range_lu": aa.r1(aa.loudness_range(x, sr), 1),
+            "spectrum": aa.spectral(mono, sr),
         }
     except Exception:
         peaks, lufs, peak_db, dur = compute_peaks(path)

@@ -30,6 +30,23 @@ Rectangle {
     border.width: 1
     border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
 
+
+
+
+
+    readonly property string skillIcon: {
+        const list = backend.plugins
+        for (let i = 0; i < list.length; ++i)
+            if (list[i].id === "stems") return list[i].icon || ""
+        return ""
+    }
+
+    readonly property var silentPeaks: {
+        const a = []
+        for (let i = 0; i < 64; ++i) a.push(0)
+        return a
+    }
+
     function fmtDb(v) {
         const n = Number(v || 0)
         return (n > 0 ? "+" : "") + n.toFixed(1) + " dB"
@@ -78,11 +95,16 @@ Rectangle {
                 color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
                 border.width: 1
                 border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.5)
-                Kirigami.Icon {
+                Image {
+                    objectName: "stemsCardIcon"
                     anchors.centerIn: parent
-                    source: "audio-x-generic"
-                    width: 22
-                    height: 22
+                    source: card.skillIcon
+                    sourceSize.width: 96
+                    sourceSize.height: 96
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    width: 36
+                    height: 36
                     SequentialAnimation on scale {
                         running: card.busy
                         loops: Animation.Infinite
@@ -149,12 +171,11 @@ Rectangle {
                 }
             }
 
-            AppButton {
+            StemAction {
                 objectName: "stemsStopButton"
                 visible: card.busy
                 text: qsTr("Stop")
-                icon.name: "process-stop"
-                display: QQC2.AbstractButton.TextBesideIcon
+                glyph: "stop"
                 onClicked: backend.stop()
             }
         }
@@ -214,6 +235,8 @@ Rectangle {
                     readonly property bool isMuted: !!modelData.mute
                     readonly property bool isSolo: !!modelData.solo
                     readonly property color stemColor: modelData.color || Theme.accent
+                    readonly property bool isSilent: (modelData.lufs !== undefined && modelData.lufs !== null && Number(modelData.lufs) <= -70)
+                        || (modelData.peak_db !== undefined && modelData.peak_db !== null && Number(modelData.peak_db) <= -70)
 
                     Layout.fillWidth: true
                     implicitHeight: rowCol.implicitHeight + 16
@@ -250,116 +273,102 @@ Rectangle {
                                 selectByMouse: true
                                 padding: 0
                                 textFormat: TextEdit.PlainText
-                                Layout.preferredWidth: 74
+                                Layout.preferredWidth: 90
+                                Layout.minimumWidth: 90
+                                Layout.maximumWidth: 90
                             }
 
                             Waveform {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 60
                                 Layout.preferredHeight: 24
-                                peaks: stemRow.modelData.peaks || []
+                                peaks: stemRow.isSilent ? card.silentPeaks : (stemRow.modelData.peaks || [])
                                 barColor: stemRow.isMuted ? Qt.rgba(1, 1, 1, 0.25) : stemRow.stemColor
                                 dimColor: Qt.rgba(1, 1, 1, 0.12)
                                 opacity: stemRow.isMuted ? 0.45 : 0.95
                             }
 
-                            QQC2.Label {
-                                visible: stemRow.modelData.lufs !== undefined && stemRow.modelData.lufs !== null
-                                text: Number(stemRow.modelData.lufs).toFixed(1) + " LUFS"
-                                font: Theme.smallFont
-                                color: "#fcfcfc"
-                                opacity: 0.65
-                            }
+                            RowLayout {
+                                objectName: "stemControls_" + (stemRow.modelData.name || stemRow.index)
+                                Layout.preferredWidth: 256
+                                Layout.minimumWidth: 256
+                                Layout.maximumWidth: 256
+                                spacing: 6
 
-                            // Play / Pause single stem
-                            AppButton {
-                                objectName: "stemPlay_" + (stemRow.modelData.name || stemRow.index)
-                                text: stemRow.isPlaying ? qsTr("Pause") : qsTr("Play")
-                                icon.name: stemRow.isPlaying ? "media-playback-stop" : "media-playback-start"
-                                display: QQC2.AbstractButton.IconOnly
-                                implicitWidth: 28
-                                implicitHeight: 28
-                                QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: stemRow.isPlaying ? qsTr("Stop preview") : qsTr("Play stem")
-                                onClicked: backend.playStem(card.uid, stemRow.modelData.name || "")
-                            }
+                                QQC2.Label {
+                                    objectName: "stemLufs_" + (stemRow.modelData.name || stemRow.index)
+                                    Layout.preferredWidth: 78
+                                    Layout.minimumWidth: 78
+                                    Layout.maximumWidth: 78
+                                    horizontalAlignment: Text.AlignRight
+                                    text: stemRow.isSilent ? qsTr("Silent")
+                                        : (stemRow.modelData.lufs !== undefined && stemRow.modelData.lufs !== null)
+                                            ? Number(stemRow.modelData.lufs).toFixed(1) + " LUFS" : "—"
+                                    font: Theme.smallFont
+                                    color: "#fcfcfc"
+                                    opacity: 0.85
+                                    HoverHandler { id: loudnessHover }
+                                    QQC2.ToolTip.visible: loudnessHover.hovered && stemRow.isSilent
+                                    QQC2.ToolTip.text: qsTr("This stem contains only silence or residual noise (at or below -70 LUFS).")
+                                }
 
-                            // Solo toggle
-                            QQC2.ToolButton {
-                                objectName: "stemSolo_" + (stemRow.modelData.name || stemRow.index)
-                                text: "S"
-                                implicitWidth: 26
-                                implicitHeight: 26
-                                checkable: true
-                                checked: stemRow.isSolo
-                                contentItem: QQC2.Label {
+                                StemControl {
+                                    objectName: "stemPlay_" + (stemRow.modelData.name || stemRow.index)
+                                    text: stemRow.isPlaying ? qsTr("Pause") : qsTr("Play")
+                                    glyph: stemRow.isPlaying ? "pause" : "play"
+                                    active: stemRow.isPlaying
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: stemRow.isPlaying ? qsTr("Stop preview") : qsTr("Play stem")
+                                    onClicked: backend.playStem(card.uid, stemRow.modelData.name || "")
+                                }
+
+                                StemControl {
+                                    objectName: "stemSolo_" + (stemRow.modelData.name || stemRow.index)
                                     text: "S"
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.weight: Font.Bold
-                                    font.pixelSize: 11
-                                    color: stemRow.isSolo ? "#ffffff" : "#fcfcfc"
+                                    active: stemRow.isSolo
+                                    Accessible.name: qsTr("Solo stem")
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: qsTr("Solo stem")
+                                    onClicked: card.persistStem(stemRow.index, { solo: !stemRow.isSolo })
                                 }
-                                background: Rectangle {
-                                    radius: 6
-                                    color: stemRow.isSolo ? Theme.accent : Qt.rgba(1, 1, 1, 0.07)
-                                    border.width: 1
-                                    border.color: stemRow.isSolo ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
-                                }
-                                QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: qsTr("Solo stem")
-                                onClicked: card.persistStem(stemRow.index, { solo: !stemRow.isSolo })
-                            }
 
-                            // Mute toggle
-                            QQC2.ToolButton {
-                                objectName: "stemMute_" + (stemRow.modelData.name || stemRow.index)
-                                text: "M"
-                                implicitWidth: 26
-                                implicitHeight: 26
-                                checkable: true
-                                checked: stemRow.isMuted
-                                contentItem: QQC2.Label {
+                                StemControl {
+                                    objectName: "stemMute_" + (stemRow.modelData.name || stemRow.index)
                                     text: "M"
+                                    active: stemRow.isMuted
+                                    Accessible.name: qsTr("Mute stem")
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: qsTr("Mute stem")
+                                    onClicked: card.persistStem(stemRow.index, { mute: !stemRow.isMuted })
+                                }
+
+                                QQC2.Label {
+                                    objectName: "stemOpen_" + (stemRow.modelData.name || stemRow.index)
+                                    Layout.preferredWidth: 36
+                                    Layout.minimumWidth: 36
+                                    Layout.maximumWidth: 36
                                     horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.weight: Font.Bold
-                                    font.pixelSize: 11
-                                    color: stemRow.isMuted ? "#111111" : "#fcfcfc"
+                                    text: qsTr("Open")
+                                    font: Theme.smallFont
+                                    color: "#ff8a92"
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.openFile(stemRow.modelData.path || "")
+                                    }
                                 }
-                                background: Rectangle {
-                                    radius: 6
-                                    color: stemRow.isMuted ? "#f5a623" : Qt.rgba(1, 1, 1, 0.07)
-                                    border.width: 1
-                                    border.color: stemRow.isMuted ? "#f5a623" : Qt.rgba(1, 1, 1, 0.14)
-                                }
-                                QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: qsTr("Mute stem")
-                                onClicked: card.persistStem(stemRow.index, { mute: !stemRow.isMuted })
-                            }
 
-                            // Open link consistent with FileCard / AudioCard
-                            QQC2.Label {
-                                text: qsTr("Open")
-                                font: Theme.smallFont
-                                color: "#ff8a92"
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.openFile(stemRow.modelData.path || "")
-                                }
-                            }
-
-                            // Save stem as...
-                            QQC2.ToolButton {
-                                implicitWidth: 24
-                                implicitHeight: 24
-                                icon.name: "document-save"
-                                QQC2.ToolTip.visible: hovered
-                                QQC2.ToolTip.text: qsTr("Save stem as...")
-                                onClicked: {
-                                    card.saveSourcePath = stemRow.modelData.path || ""
-                                    card.saveDefaultName = (stemRow.modelData.name || "stem") + ".wav"
-                                    saveStemDialog.open()
+                                StemControl {
+                                    objectName: "stemSave_" + (stemRow.modelData.name || stemRow.index)
+                                    text: qsTr("Save stem as...")
+                                    glyph: "save"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.text: qsTr("Save stem as...")
+                                    onClicked: {
+                                        card.saveSourcePath = stemRow.modelData.path || ""
+                                        card.saveDefaultName = (stemRow.modelData.name || "stem") + ".wav"
+                                        saveStemDialog.open()
+                                    }
                                 }
                             }
                         }
@@ -375,7 +384,7 @@ Rectangle {
                                 color: "#fcfcfc"
                                 opacity: 0.7
                             }
-                            QQC2.Slider {
+                            StemSlider {
                                 id: volSlider
                                 objectName: "stemVol_" + (stemRow.modelData.name || stemRow.index)
                                 Layout.fillWidth: true
@@ -400,7 +409,7 @@ Rectangle {
                                 color: "#fcfcfc"
                                 opacity: 0.7
                             }
-                            QQC2.Slider {
+                            StemSlider {
                                 id: panSlider
                                 objectName: "stemPan_" + (stemRow.modelData.name || stemRow.index)
                                 Layout.preferredWidth: 90
@@ -430,28 +439,25 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
-            AppButton {
+            StemAction {
                 objectName: "stemsPlayAllButton"
                 readonly property bool playingAll: card.playingKey === (card.uid + ":__all__")
                 text: playingAll ? qsTr("Stop sync") : qsTr("Play all in sync")
-                icon.name: playingAll ? "media-playback-stop" : "media-playback-start"
-                display: QQC2.AbstractButton.TextBesideIcon
+                glyph: playingAll ? "stop" : "play"
                 onClicked: backend.playStemsSync(card.uid)
             }
 
-            AppButton {
+            StemAction {
                 objectName: "stemsOpenFolderButton"
                 text: qsTr("Open folder")
-                icon.name: "folder-open"
-                display: QQC2.AbstractButton.TextBesideIcon
+                glyph: "folder"
                 onClicked: backend.openFile(card.info.out_dir || "")
             }
 
-            AppButton {
+            StemAction {
                 objectName: "stemsExportButton"
                 text: qsTr("Export mix")
-                icon.name: "document-export"
-                display: QQC2.AbstractButton.TextBesideIcon
+                glyph: "export"
                 onClicked: backend.exportStemsMix(card.uid, "")
             }
 
@@ -478,11 +484,11 @@ Rectangle {
                 onAccepted: backend.aiMixStems(card.uid, aiMixInput.text)
             }
 
-            AppButton {
+            StemAction {
                 objectName: "stemsAiMixButton"
                 text: qsTr("AI Mix")
-                icon.name: "tools-wizard"
-                display: QQC2.AbstractButton.TextBesideIcon
+                glyph: "wand"
+                primary: true
                 onClicked: backend.aiMixStems(card.uid, aiMixInput.text)
             }
         }

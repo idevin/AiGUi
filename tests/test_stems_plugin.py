@@ -148,6 +148,76 @@ class DspMixRenderTests(unittest.TestCase):
             sg.render_mix(self.stems, all_muted, self.tmp / "empty.wav", fmt="wav")
 
 
+class StemLoudnessTests(unittest.TestCase):
+    def setUp(self):
+        from scipy.io import wavfile
+        self.wavfile = wavfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="aigui-stems-lufs-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _float_wav(self, name, data, sr=44100):
+        path = self.tmp / name
+        self.wavfile.write(str(path), sr, np.asarray(data, dtype=np.float32))
+        # Confirm the fixture is a real IEEE float WAV.
+        self.assertEqual(self.wavfile.read(str(path))[1].dtype, np.dtype("float32"))
+        return path
+
+    def test_float32_stereo_and_mono_loudness(self):
+        sr = 44100
+        tone = 0.1 * np.sin(2 * math.pi * 1000 * np.arange(sr * 2) / sr)
+        stereo = self._float_wav("stereo.wav", np.stack([tone, tone], axis=1), sr)
+        # ITU-R BS.1770: a 1 kHz sine at -20 dBFS peak is about -20 LUFS in stereo
+        # and 3 dB lower in mono.
+        peaks, lufs, peak, dur = sg.compute_peaks(stereo)
+        self.assertAlmostEqual(lufs, -20.0, delta=0.5)
+        self.assertAlmostEqual(peak, -20.0, delta=0.1)
+        self.assertAlmostEqual(dur, 2.0, delta=0.01)
+        self.assertAlmostEqual(max(peaks), 1.0, delta=0.001)
+
+        mono = self._float_wav("mono.wav", tone, sr)
+        self.assertAlmostEqual(sg.compute_peaks(mono)[1], -23.0, delta=0.5)
+
+        quieter = self._float_wav("quieter.wav", np.stack([tone, -tone], axis=1) * 0.1, sr)
+        qpeaks, qlufs, _, _ = sg.compute_peaks(quieter)
+        self.assertAlmostEqual(qlufs, -40.0, delta=0.5)
+        self.assertAlmostEqual(max(qpeaks), 1.0, delta=0.001)
+
+        metrics = sg._compact_stem_metrics(stereo)
+        self.assertAlmostEqual(metrics["lufs"], -20.0, delta=0.5)
+        self.assertFalse(metrics["silent"])
+        self.assertIn("mid_pct", metrics["spectrum"])
+        self.assertIsNotNone(metrics["rms_db"])
+        self.assertIsNotNone(metrics["crest_db"])
+
+    def test_short_and_silent_float32_stems(self):
+        sr = 48000
+        tone = 0.1 * np.sin(2 * math.pi * 1000 * np.arange(int(sr * 0.25)) / sr)
+        short = self._float_wav("short.wav", np.stack([tone, tone], axis=1), sr)
+        self.assertAlmostEqual(sg.compute_peaks(short)[1], -20.0, delta=1.0)
+
+        silent = self._float_wav("silent.wav", np.zeros((sr, 2)), sr)
+        peaks, lufs, _, _ = sg.compute_peaks(silent)
+        self.assertIsNone(lufs)
+        self.assertEqual(peaks, [0.0] * 64)
+
+        noise = np.full((sr, 2), 0.0002, dtype=np.float32)
+        residual = self._float_wav("residual.wav", noise, sr)
+        peaks, lufs, _, _ = sg.compute_peaks(residual)
+        self.assertIsNone(lufs)
+        self.assertEqual(peaks, [0.0] * 64)
+        self.assertTrue(sg._compact_stem_metrics(residual)["silent"])
+
+
+class StemsPackagingTests(unittest.TestCase):
+    def test_install_includes_stems_modules_and_icon(self):
+        makefile = (ROOT / "Makefile").read_text().split()
+        for f in ("src/stems_gen.py", "src/stems_worker.py", "data/icons/skill-stems.svg"):
+            self.assertIn(f, makefile)
+
+
 class MockedWorkerSeparationTests(unittest.TestCase):
     def test_separate_audio_mocked_worker_and_large_frees_vram(self):
         with tempfile.TemporaryDirectory(prefix="aigui-stems-mock-") as td:
