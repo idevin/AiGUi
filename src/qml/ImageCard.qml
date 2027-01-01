@@ -194,13 +194,14 @@ Rectangle {
         }
     }
 
-    FileDialog {
+    RememberedFileDialog {
+        directoryPurpose: "save_image"
         id: saveDialog
         title: qsTr("Save image")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("PNG image (*.png)"), qsTr("All files (*)")]
         defaultSuffix: "png"
-        currentFile: "file://" + (card.info.path ? String(card.info.path).split("/").pop() : "image.png")
+        suggestedName: card.info.path ? String(card.info.path).split("/").pop() : "image.png"
         onAccepted: backend.saveFileAs(card.info.path, selectedFile)
     }
 

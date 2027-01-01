@@ -527,11 +527,12 @@ Rectangle {
         }
     }
 
-    FileDialog {
+    RememberedFileDialog {
+        directoryPurpose: "save_audio"
         id: saveStemDialog
         title: qsTr("Save stem")
         fileMode: FileDialog.SaveFile
-        currentFile: "file:///" + card.saveDefaultName
+        suggestedName: card.saveDefaultName
         nameFilters: [qsTr("WAV audio (*.wav)"), qsTr("All files (*)")]
         onAccepted: backend.saveFileAs(card.saveSourcePath, selectedFile)
     }

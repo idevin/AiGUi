@@ -377,13 +377,14 @@ Rectangle {
         }
     }
 
-    FileDialog {
+    RememberedFileDialog {
+        directoryPurpose: "save_video"
         id: saveDialog
         title: qsTr("Save video")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("MP4 video (*.mp4)"), qsTr("All files (*)")]
         defaultSuffix: "mp4"
-        currentFile: "file://" + (card.info.path ? String(card.info.path).split("/").pop() : "video.mp4")
+        suggestedName: card.info.path ? String(card.info.path).split("/").pop() : "video.mp4"
         onAccepted: backend.saveFileAs(card.info.path, selectedFile)
     }
     // Right-click menu for the selectable text blocks (same look as the chat message menu).

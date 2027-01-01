@@ -40,6 +40,7 @@ import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
 import app_control as actl  # noqa: E402
 import task_state  # noqa: E402
+import dialog_dirs  # noqa: E402
 import skill_context as sctx  # noqa: E402
 import vision  # noqa: E402
 import plugins as plug  # noqa: E402
@@ -2299,6 +2300,21 @@ class Backend(QObject):
             os.replace(tmp, SETTINGS)
         except Exception:
             pass
+
+    def _dialog_manager(self):
+        manager = getattr(self, "_dialogs", None)
+        if manager is None:
+            manager = dialog_dirs.DialogManager(lambda: SETTINGS, self)
+            self._dialogs = manager
+        return manager
+
+    @Slot("QVariant", str, str)
+    def openRememberedDialog(self, dialog, purpose, suggested):
+        self._dialog_manager().open(dialog, purpose, suggested)
+
+    @Slot("QVariant", "QVariant", bool)
+    def finishFallbackDialog(self, dialog, urls, accepted):
+        self._dialog_manager().fallback_finished(dialog, urls, accepted)
 
     def _load_index(self):
         chats = []

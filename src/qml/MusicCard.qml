@@ -339,7 +339,8 @@ Rectangle {
         }
     }
 
-    FileDialog {
+    RememberedFileDialog {
+        directoryPurpose: "save_audio"
         id: saveDialog
         title: qsTr("Save music")
         fileMode: FileDialog.SaveFile
@@ -347,7 +348,7 @@ Rectangle {
         nameFilters: wav ? [qsTr("WAV audio (*.wav)"), qsTr("MP3 audio (*.mp3)"), qsTr("All files (*)")]
                          : [qsTr("MP3 audio (*.mp3)"), qsTr("WAV audio (*.wav)"), qsTr("All files (*)")]
         defaultSuffix: wav ? "wav" : "mp3"
-        currentFile: "file://" + (card.fileName || "music.mp3")
+        suggestedName: card.fileName || "music.mp3"
         onAccepted: backend.saveAudioAs(card.info.path, selectedFile, wav ? "wav" : "mp3")
     }
 

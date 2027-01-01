@@ -667,7 +667,8 @@ Item {
         }
     }
 
-    FileDialog {
+    RememberedFileDialog {
+        directoryPurpose: "open"
         id: fileDialog
         title: qsTr("Attach file")
         fileMode: FileDialog.OpenFiles
@@ -683,11 +684,11 @@ Item {
         onAccepted: view.attachUrls(selectedFiles)
     }
 
-    FolderDialog {
+    RememberedFolderDialog {
         id: folderDialog
         title: qsTr("Attach folder")
         onAccepted: {
-            if (backend.stageFolder(selectedFolder.toString())) {
+            if (backend.stageFolder(chosenFolder.toString())) {
                 view.stick = true
                 input.forceActiveFocus()
             }
