@@ -14,12 +14,16 @@ import tempfile
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Capture the desktop environment before Qt or AiGUi changes it.
+import external_launch as ext  # noqa: E402
+from external_launch import external_env, launch_external  # noqa: E402
+
 from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, Qt,
                             QProcess, QProcessEnvironment, QTimer, QTranslator, QUrl,
                             Property, Signal, Slot)
 from PySide6.QtQml import qmlRegisterSingletonType
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_plan as aplan  # noqa: E402
 import audio_analysis as aa  # noqa: E402
 import dsp_executor as dsp  # noqa: E402
@@ -42,7 +46,7 @@ from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
 from plugins import music as plug_music  # noqa: E402
 from plugins import stems as plug_stems  # noqa: E402
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 APP_ID = "ollama-kde"
@@ -1680,6 +1684,7 @@ class Backend(QObject):
             args = list(sys.argv)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("QT_SCALE_FACTOR", str(self._ui_scale))
+        env.insert(ext.RESTART_KEY, ext.restart_payload())
         proc = QProcess()
         proc.setProgram(exe)
         proc.setArguments(args)
@@ -3846,12 +3851,25 @@ class Backend(QObject):
         if path.startswith("file://"):
             path = QUrl(path).toLocalFile()
         if path and os.path.exists(path):
-            ok = bool(QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+            ok = launch_external(Path(path))
             if not ok:
                 self.errorOccurred.emit(f"Could not open {os.path.basename(path)}")
             return ok
         self.errorOccurred.emit("File not found")
         return False
+
+    @Slot(str, result=bool)
+    def openLink(self, link):
+        """Open a link from a chat message."""
+        link = str(link or "")
+        if link.startswith("file:"):
+            return self.openFile(link)
+        if not link or not QUrl(link).scheme():
+            return False
+        ok = launch_external(link)
+        if not ok:
+            self.errorOccurred.emit("Could not open link")
+        return ok
 
     @Slot(str, str)
     def saveFileAs(self, src, dest):
@@ -5635,7 +5653,9 @@ class Backend(QObject):
         if not folder.is_dir():
             self.errorOccurred.emit("Folder not found")
             return False
-        return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        if p.is_dir():
+            return launch_external(p)
+        return ext.show_in_folder(str(p))
 
     @Slot(str)
     def libraryCopyPath(self, path):

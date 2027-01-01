@@ -29,28 +29,28 @@ class OpenFileTests(unittest.TestCase):
     def test_opens_existing_file(self):
         f = self.dir / "Приход на край Камбоджи.fb2"
         f.write_text("book", encoding="utf-8")
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
             self.assertTrue(self.b.openFile(str(f)))
         self.assertEqual(opener.call_count, 1)
-        url = opener.call_args[0][0]
-        self.assertTrue(url.isLocalFile())
-        self.assertEqual(url.toLocalFile(), str(f))
+        target = opener.call_args[0][0]
+        self.assertIsInstance(target, Path)
+        self.assertEqual(str(target), str(f))
         self.assertEqual(self.errors, [])
 
     def test_opens_file_url(self):
         f = self.dir / "doc.txt"
         f.write_text("x")
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
             self.assertTrue(self.b.openFile(f.as_uri()))
-        self.assertEqual(opener.call_args[0][0].toLocalFile(), str(f))
+        self.assertEqual(str(opener.call_args[0][0]), str(f))
 
     def test_opens_folder(self):
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
             self.assertTrue(self.b.openFile(str(self.dir)))
         self.assertEqual(opener.call_count, 1)
 
     def test_missing_or_empty_path_returns_false(self):
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
             self.assertFalse(self.b.openFile(str(self.dir / "missing.fb2")))
             self.assertFalse(self.b.openFile(""))
             self.assertFalse(self.b.openFile(None))
@@ -60,7 +60,7 @@ class OpenFileTests(unittest.TestCase):
     def test_desktop_refusal_returns_false(self):
         f = self.dir / "a.txt"
         f.write_text("x")
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=False):
+        with mock.patch.object(app, "launch_external", return_value=False):
             self.assertFalse(self.b.openFile(str(f)))
         self.assertTrue(self.errors and self.errors[-1].startswith("Could not open"))
 

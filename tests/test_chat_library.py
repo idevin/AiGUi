@@ -208,14 +208,19 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(sorted(it["name"] for it in lib["items"]), ["notes.txt", "song.mp3"])
 
     def test_open_uses_desktop_opener(self):
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
             self.assertTrue(self.b.libraryOpen(str(self.att)))
-        self.assertEqual(opener.call_args[0][0].toLocalFile(), str(self.att))
+        self.assertEqual(str(opener.call_args[0][0]), str(self.att))
 
-    def test_show_in_folder_opens_parent(self):
-        with mock.patch.object(app.QDesktopServices, "openUrl", return_value=True) as opener:
+    def test_show_in_folder_selects_file(self):
+        with mock.patch.object(app.ext, "show_in_folder", return_value=True) as opener:
             self.assertTrue(self.b.libraryShowInFolder(str(self.att)))
-        self.assertEqual(opener.call_args[0][0].toLocalFile(), str(self.dir))
+        opener.assert_called_once_with(str(self.att))
+
+    def test_show_in_folder_opens_directory(self):
+        with mock.patch.object(app, "launch_external", return_value=True) as opener:
+            self.assertTrue(self.b.libraryShowInFolder(str(self.dir)))
+        self.assertEqual(str(opener.call_args[0][0]), str(self.dir))
 
     def test_copy_path(self):
         from PySide6.QtGui import QGuiApplication

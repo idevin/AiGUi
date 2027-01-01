@@ -19,6 +19,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import external_launch as ext
+
 OUTPUT_CAP = 3500
 VISION_MODEL = "qwen2.5vl:7b"
 OLLAMA = "http://127.0.0.1:11434"
@@ -146,33 +148,19 @@ def _cap(s):
 
 
 def _run(cmd, timeout=10, input_text=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input_text, env=child_env())
+    p = ext.run_external(cmd, timeout=timeout, input_text=input_text)
     out = (p.stdout or "").strip()
     if p.returncode != 0:
         raise RuntimeError((p.stderr or out or f"{cmd[0]} failed").strip()[:400])
     return out
 
 
-# Variables the chat app sets for itself that must not leak into launched apps.
-_PRIVATE_ENV = ("QT_SCALE_FACTOR", "QT_QUICK_CONTROLS_STYLE", "QML_DISABLE_DISK_CACHE", "QT_QPA_PLATFORMTHEME",
-                "QT_QUICK_CONTROLS_MATERIAL_THEME", "QT_QUICK_CONTROLS_UNIVERSAL_THEME", "AIGUI_ORIG_QPA_PLATFORMTHEME")
-
-
 def child_env():
-    env = dict(os.environ)
-    for k in _PRIVATE_ENV:
-        env.pop(k, None)
-    if env.get("QT_QPA_PLATFORM") == "offscreen":
-        env.pop("QT_QPA_PLATFORM", None)
-    orig = os.environ.get("AIGUI_ORIG_QPA_PLATFORMTHEME", "")
-    if orig and orig != "-":
-        env["QT_QPA_PLATFORMTHEME"] = orig
-    return env
+    return ext.external_env()
 
 
-def _spawn(cmd):
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, cwd=str(Path.home()), env=child_env())
+def _spawn(cmd_or_url):
+    ext.launch_external(cmd_or_url, cwd=str(Path.home()), raise_errors=True)
 
 
 def _need(tool):
@@ -443,7 +431,7 @@ def t_open_path(a):
     p = _expand(a.get("path") or "")
     if not p or not os.path.exists(p):
         raise RuntimeError(f"path not found: {p}")
-    _spawn(["xdg-open", p])
+    _spawn(Path(p))
     return f"Opened {p}"
 
 
@@ -454,7 +442,7 @@ def t_open_url(a):
             u = "https://" + u
         else:
             raise RuntimeError("only http(s) and mailto URLs are allowed")
-    _spawn(["xdg-open", u])
+    _spawn(u)
     return f"Opened {u}"
 
 

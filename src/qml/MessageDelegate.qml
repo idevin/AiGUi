@@ -867,7 +867,7 @@ Item {
                         onLinkActivated: (link) => {
                             // Saved files (for example a translation) open with the default application.
                             if (link.indexOf("file:") === 0) backend.openFile(link)
-                            else Qt.openUrlExternally(link)
+                            else backend.openLink(link)
                         }
                         HoverHandler { cursorShape: md.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
                     }

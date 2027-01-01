@@ -62,16 +62,16 @@ class SavedLinkFormatTests(unittest.TestCase):
         href = link_of(uri)
         self.assertEqual(unquote(urlparse(href).path), str(target))
         opened = []
-        from PySide6.QtGui import QDesktopServices
-        original = QDesktopServices.openUrl
-        QDesktopServices.openUrl = staticmethod(lambda url: opened.append(url.toLocalFile()) or True)
+        from unittest import mock
+        patcher = mock.patch.object(app, "launch_external", side_effect=lambda target: opened.append(str(target)) or True)
+        patcher.start()
         try:
             msgs = app.MessagesModel(QAPP)
             backend = app.Backend(msgs, QAPP)
             backend.status_timer.stop()
             self.assertTrue(backend.openFile(href))
         finally:
-            QDesktopServices.openUrl = original
+            patcher.stop()
         self.assertEqual(opened, [str(target)])
 
 
