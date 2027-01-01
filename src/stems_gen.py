@@ -174,7 +174,10 @@ def file_path(spec):
 
 def file_ready(spec):
     p = file_path(spec)
-    return p.is_file() and p.stat().st_size >= int(spec["size"] * 0.99)
+    try:
+        return p.is_file() and p.stat().st_size == int(spec["size"])
+    except OSError:
+        return False
 
 
 def missing_files(model_id, dereverb=False):
@@ -364,7 +367,7 @@ class Downloader:
         try:
             got = md.download_file(
                 spec["url"], dest, cancel=cancel,
-                expected_size=spec["size"], chunk=self.chunk,
+                expected_size=spec["size"], sha256=spec.get("sha256"), chunk=self.chunk,
                 on_progress=on_progress, on_wait=on_wait,
                 user_agent="AiGUi-Stems/1.0",
             )
