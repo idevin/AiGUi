@@ -13,6 +13,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -24,6 +25,94 @@ def _emit(payload: dict) -> None:
 def _handle_sigterm(signum, frame):
     _emit({"type": "error", "cancelled": True, "error": "Cancelled by user"})
     sys.exit(143)
+
+
+
+def _duration(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, sec = divmod(seconds, 60)
+    return f"{minutes} min {sec:02d} s" if minutes < 10 else f"{minutes + (1 if sec >= 30 else 0)} min"
+
+
+def _separate_with_progress(sep, waveform, sr, label: str, low: float, high: float):
+    """Keep Stem Fission's algorithm unchanged and report every completed chunk."""
+    started = time.monotonic()
+    state = {"done": 0, "total": 0}
+    lock = threading.RLock()
+    finished = threading.Event()
+
+    def report():
+        with lock:
+            if finished.is_set():
+                return
+            done, total = state["done"], state["total"]
+            elapsed = time.monotonic() - started
+            details = []
+            frac = low
+            if total:
+                details.append(f"chunk {done}/{total} ({int(100 * done / total)}%)")
+                frac = low + (high - low) * min(1.0, done / total)
+            if done and total and done < total:
+                details.append(f"about {_duration(elapsed / done * (total - done))} left")
+            elif not done:
+                details.append(f"{_duration(elapsed)} elapsed")
+            stage = label + (" · " + " · ".join(details) if details else "")
+            _emit({"type": "progress", "frac": round(frac, 4), "stage": stage})
+
+    original_song = getattr(sep, "_separate_song", None)
+    original_chunk = getattr(sep, "_separate_chunk", None)
+    if callable(original_song) and callable(original_chunk):
+        def song(mixture):
+            try:
+                module = sys.modules.get(type(sep).__module__)
+                chunk_length = int(module.CHUNK_LENGTH)
+                samples = int(mixture.shape[-1])
+                hop = chunk_length // int(sep.overlap)
+                margin = chunk_length - hop
+                if sep.extend_edges:
+                    padding = margin if samples > 2 * margin else 0
+                    total = len(range(0, padding + samples, hop))
+                else:
+                    last = max(0, samples - chunk_length)
+                    total = len(range(0, last, hop)) + 1
+                state["total"] = total
+            except Exception:
+                state["total"] = 0
+            report()
+            return original_song(mixture)
+
+        def chunk(*a, **kw):
+            result = original_chunk(*a, **kw)
+            with lock:
+                state["done"] += 1
+                if state["total"] and state["done"] > state["total"]:
+                    state["total"] = state["done"]
+            report()
+            return result
+
+        sep._separate_song = song
+        sep._separate_chunk = chunk
+
+    def heartbeat():
+        while not finished.wait(5.0):
+            report()
+
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        return sep.separate(waveform, sr)
+    finally:
+        with lock:
+            finished.set()
+        thread.join(timeout=1)
+        if callable(original_song) and callable(original_chunk):
+            try:
+                del sep._separate_song
+                del sep._separate_chunk
+            except AttributeError:
+                pass
 
 
 def main() -> int:
@@ -76,9 +165,10 @@ def main() -> int:
         _emit({"type": "progress", "frac": 0.22, "stage": "Decoding audio…"})
         waveform, sr = load_audio(args.input)
 
-        _emit({"type": "progress", "frac": 0.30, "stage": f"Separating stems ({args.model}, {args.quality})…"})
+        label = f"Separating stems ({args.model}, {args.quality})"
+        _emit({"type": "progress", "frac": 0.30, "stage": label + "…"})
         with torch.inference_mode():
-            stems = sep.separate(waveform, sr)
+            stems = _separate_with_progress(sep, waveform, sr, label, 0.30, 0.72)
 
         saved = {}
         total = max(1, len(stems))
@@ -107,7 +197,7 @@ def main() -> int:
             )
             vwav, vsr = load_audio(saved["vocals"])
             with torch.inference_mode():
-                dstems = dsep.separate(vwav, vsr)
+                dstems = _separate_with_progress(dsep, vwav, vsr, "Removing vocal reverb (dereverb-v1-Large)", 0.88, 0.94)
             dry_path = out_dir / "vocals.wav"
             rev_path = out_dir / "vocals_reverb.wav"
             save_wav(dry_path, dstems["vocals"].cpu().float(), vsr)
@@ -144,8 +234,12 @@ def main() -> int:
         })
         return 2
     except Exception as exc:
-        _emit({"type": "error", "error": str(exc)})
-        return 1
+        message = str(exc) or exc.__class__.__name__
+        lowered = message.lower()
+        oom = any(k in lowered for k in ("out of memory", "would exceed allowed memory",
+                                         "cublas_status_alloc_failed", "cudnn_status_alloc_failed"))
+        _emit({"type": "error", "oom": oom, "error": message})
+        return 2 if oom else 1
 
 
 if __name__ == "__main__":

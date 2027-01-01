@@ -15,7 +15,7 @@ _STEM_NOUN = (
 )
 _SPLIT_VERB = (
     r"(?:split|separate|extract|isolate|remove|strip|demix|unmix|de-?mix|fission|dereverb|"
-    r"раздел\w*|отдел\w*|выдел\w*|выреж\w*|извлек\w*|извлеч\w*|убер\w*|убрат\w*|очист\w*|разлож\w*|раскид\w*)"
+    r"раздел\w*|разбей\w*|разбить|разбива\w*|подели\w*|отдел\w*|выдел\w*|выреж\w*|извлек\w*|извлеч\w*|убер\w*|убрат\w*|очист\w*|разлож\w*|раскид\w*)"
 )
 
 STEMS_RE = re.compile(
@@ -26,6 +26,7 @@ STEMS_RE = re.compile(
     r"separate\s+(?:this|the)?\s*(?:song|track|audio|music)|"
     r"раздел\w*\s+(?:этот\s+)?(?:трек|песн\w*|аудио|музык\w*)|"
     r"сделай\s+(?:минус|караоке|стемы|акапеллу)|"
+    r"(?:создай|сделайте|создайте|выдели)\s+(?:мне\s+)?стемы|"
     r"make\s+(?:a\s+)?(?:karaoke|acapella|instrumental|stems)|"
     r"extract\s+(?:the\s+)?(?:vocals?|drums?|bass|stems?)|"
     r"убери\s+вокал|убрать\s+вокал|вытащ\w*\s+(?:вокал|барабан\w*|бас|стемы))\b",
@@ -82,6 +83,40 @@ def detect_preset_override(text, default_preset="all"):
     if re.search(r"\b(?:only\s+bass|bass\s+only|только\s+бас)\b", t):
         return "bass"
     return default_preset
+
+
+def wants_ai_mix(text):
+    """Whether a separation request also asks for an AI mix of the resulting stems."""
+    t = _fix_stems_typos(text or "").lower()
+    negative = re.compile(
+        r"(?:\b(?:no|without|don't|dont|do not|not)\s+(?:make\s+|create\s+|do\s+|need\s+)?(?:a\s+|any\s+)?(?:ai\s+)?mix(?:es|ing)?\b"
+        r"|\b(?:без|не нужно|не надо|не)\s+(?:делать\s+|делай\s+)?(?:миксов|микса|микс|миксы|миксовать|сводить)\b)")
+    t = negative.sub(" ", t.replace("’", "'"))
+    return bool(re.search(
+        r"\b(?:ai[\s-]*)?mix(?:es|ed|ing)?\b"
+        r"|\bмикс\w*|\bсвед\w*|\bсвести\b|\bсведени\w*|\bсведи\w*", t, re.I))
+
+
+def default_ai_mix_plan(stem_names):
+    """Local per-stem processing used when the automatic AI mix cannot reach Ollama."""
+    presets = {
+        "vocals": {"eq": {"low_db": 0.0, "mid_db": 1.0, "high_db": 1.0, "hp_hz": 90},
+                   "comp": {"threshold_db": -18, "ratio": 3.0, "attack_ms": 10, "release_ms": 120},
+                   "reverb": 0.10},
+        "drums": {"eq": {"low_db": 1.0, "mid_db": -0.5, "high_db": 0.5, "hp_hz": 30},
+                  "comp": {"threshold_db": -16, "ratio": 3.0, "attack_ms": 20, "release_ms": 100},
+                  "reverb": 0.03},
+        "bass": {"eq": {"low_db": 0.5, "mid_db": 0.0, "high_db": 0.0, "hp_hz": 30},
+                 "comp": {"threshold_db": -18, "ratio": 3.5, "attack_ms": 15, "release_ms": 120},
+                 "reverb": 0.0},
+        "other": {"gain_db": -1.0, "eq": {"low_db": -1.0, "mid_db": 0.0, "high_db": 0.5, "hp_hz": 80},
+                  "comp": {"threshold_db": -18, "ratio": 2.0, "attack_ms": 20, "release_ms": 150},
+                  "reverb": 0.12},
+    }
+    return sg.validate_mix_plan(
+        {"stems": {name: presets.get(name, {}) for name in stem_names},
+         "summary": "Balanced local DSP mix with EQ and compression tailored to each stem"},
+        list(stem_names))
 
 
 class StemsPlugin(Plugin):

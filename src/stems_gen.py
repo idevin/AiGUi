@@ -163,6 +163,10 @@ class StemsCancelled(StemsError):
     pass
 
 
+class StemsOOM(StemsError):
+    pass
+
+
 def fmt_mb(n):
     n = float(n or 0)
     if n >= 1024 ** 3:
@@ -608,7 +612,7 @@ def _sum_instrumental(stems_map, dest_path):
     return dsp._encode(dest_path, acc, sr)
 
 
-def separate_audio(
+def _separate_audio_once(
     input_path,
     out_dir,
     *,
@@ -620,6 +624,7 @@ def separate_audio(
     on_progress=None,
     ollama_url=None,
     comfy_url=None,
+    device="",
 ):
     """Run Stem Fission separation in a subprocess worker and return rich stem metadata."""
     ok, msg = runtime_status()
@@ -661,9 +666,14 @@ def separate_audio(
                 free_gb = float(out[0].strip()) / 1024.0
         except Exception:
             pass
-        if MODELS[model].get("needs_free_vram") or dereverb or (free_gb is not None and free_gb < need_gb):
+        if device != "cpu" and (MODELS[model].get("needs_free_vram") or dereverb or (free_gb is not None and free_gb < need_gb)):
             prog(0.06, "Freeing GPU VRAM (Ollama & ComfyUI)...")
             free_vram(ollama_url=ollama_url, comfy_url=comfy_url)
+            # Unloading is asynchronous, especially in ComfyUI. Wait briefly for VRAM to return.
+            # A laptop GPU may never report 7 GB free; only wait when memory is clearly insufficient.
+            wait_gb = 5.8 if model != "v1-Small" or dereverb else 3.5
+            if free_gb is not None and free_gb < wait_gb:
+                _wait_for_vram(wait_gb, cancel)
 
         req_stems = preset_to_stems(preset)
         py = find_worker_python()
@@ -678,6 +688,8 @@ def separate_audio(
         ]
         if dereverb and "vocals" in req_stems:
             cmd.append("--dereverb")
+        if device:
+            cmd.extend(["--device", device])
 
         if cancel is not None and cancel.is_set():
             raise StemsCancelled("Separation cancelled")
@@ -771,12 +783,32 @@ def separate_audio(
         if cancel is not None and cancel.is_set():
             raise StemsCancelled("Separation cancelled")
 
+        stderr_text = "".join(stderr_chunks)
         if err_payload:
-            raise StemsError(err_payload.get("error") or "Separation failed")
+            message = str(err_payload.get("error") or "Separation failed")
+            if err_payload.get("oom") or _is_oom(message):
+                raise StemsOOM(f"GPU ran out of memory during {model} separation. Close other GPU apps and retry.")
+            if err_payload.get("cancelled"):
+                # The user did not cancel this job: the worker received an external termination signal.
+                raise StemsError("The Stem Fission worker was terminated unexpectedly. Please retry.")
+            raise StemsError(message)
         if proc.returncode != 0 or not done_payload:
             stderr_text = "".join(stderr_chunks) if stderr_reader is not None else (proc.stderr.read() or "")
             stderr_tail = stderr_text.strip().splitlines()
             tail = stderr_tail[-1] if stderr_tail else f"worker exited with code {proc.returncode}"
+            if _is_oom(stderr_text):
+                raise StemsOOM(f"GPU ran out of memory during {model} separation. Close other GPU apps and retry.")
+            if isinstance(proc.returncode, int) and proc.returncode < 0:
+                sig = -proc.returncode
+                try:
+                    name = signal.Signals(sig).name
+                except ValueError:
+                    name = f"signal {sig}"
+                if sig == signal.SIGKILL:
+                    raise StemsError("The Stem Fission worker was killed (SIGKILL), possibly because the system "
+                                     "ran out of memory. Close other applications and retry.")
+                raise StemsError(f"The Stem Fission worker crashed or was terminated unexpectedly ({name}). "
+                                 f"Please retry." + (f" Details: {stderr_tail[-1]}" if stderr_tail else ""))
             raise StemsError(f"Stem separation failed: {tail}")
 
         raw_stems = done_payload.get("stems") or {}
@@ -847,6 +879,122 @@ def separate_audio(
                 temp_wav.unlink()
             except OSError:
                 pass
+
+
+def _is_oom(message):
+    lowered = str(message or "").lower()
+    return any(k in lowered for k in ("out of memory", "out of vram", "would exceed allowed memory",
+                                      "cublas_status_alloc_failed", "cudnn_status_alloc_failed"))
+
+
+def _wait_for_vram(need_gb, cancel=None, timeout=2.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cancel is not None and cancel.is_set():
+            raise StemsCancelled("Separation cancelled")
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                text=True, timeout=3,
+            ).strip().splitlines()
+            if not out or float(out[0].strip()) / 1024.0 >= need_gb:
+                return
+        except Exception:
+            return
+        if cancel is not None:
+            if cancel.wait(0.5):
+                raise StemsCancelled("Separation cancelled")
+        else:
+            time.sleep(0.5)
+
+
+def separate_audio(
+    input_path,
+    out_dir,
+    *,
+    model=DEFAULT_MODEL,
+    quality=DEFAULT_QUALITY,
+    preset="all",
+    dereverb=False,
+    cancel=None,
+    on_progress=None,
+    ollama_url=None,
+    comfy_url=None,
+):
+    """Separate audio, recovering from GPU memory errors without losing the selected model unnecessarily."""
+    started = time.monotonic()
+    selected = model if model in MODELS else DEFAULT_MODEL
+    attempts = [(selected, quality, "")]
+    oom_count = 0
+    common = dict(preset=preset, dereverb=dereverb, cancel=cancel,
+                  ollama_url=ollama_url, comfy_url=comfy_url)
+    notice = ""
+
+    while attempts:
+        current, current_quality, device = attempts.pop(0)
+
+        def progress(frac, stage, _notice=notice):
+            if on_progress:
+                on_progress(frac, f"{stage} — {_notice}" if _notice else stage)
+
+        try:
+            args = dict(common)
+            if device:
+                args["device"] = device
+            res = _separate_audio_once(
+                input_path, out_dir, model=current, quality=current_quality,
+                on_progress=progress if on_progress else None, **args)
+        except StemsOOM as exc:
+            if cancel is not None and cancel.is_set():
+                shutil.rmtree(out_dir, ignore_errors=True)
+                raise StemsCancelled("Separation cancelled") from exc
+            oom_count += 1
+            # Remove only files written by this separation attempt.
+            for name in ("vocals", "drums", "bass", "other", "instrumental", "vocals_reverb"):
+                try:
+                    (Path(out_dir) / f"{name}.wav").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if device == "cpu":
+                raise StemsError(f"{exc} CPU fallback also failed.") from exc
+            if oom_count == 1:
+                notice = f"GPU memory was exhausted; retrying {selected} after freeing GPU memory."
+                attempts = [(selected, quality, "")]
+            elif current != "v1-Small" and model_ready("v1-Small", dereverb=dereverb):
+                notice = f"{selected} ran out of GPU memory; using v1-Small instead."
+                attempts = [("v1-Small", "medium", "")]
+            elif current != "v1-Small" or model_ready("v1-Small"):
+                cpu_model = "v1-Small" if model_ready("v1-Small") else current
+                cpu_dereverb = bool(dereverb and model_ready(cpu_model, dereverb=True))
+                if dereverb and not cpu_dereverb:
+                    common["dereverb"] = False
+                notice = (f"{selected} ran out of GPU memory; continuing on the CPU with {cpu_model}. "
+                          "This is slower.")
+                if dereverb and not cpu_dereverb:
+                    notice += " Vocal reverb removal was skipped because its fallback model is unavailable."
+                attempts = [(cpu_model, "medium", "cpu")]
+            else:
+                notice = f"{selected} ran out of GPU memory; continuing on the CPU. This is slower."
+                attempts = [(current, "medium", "cpu")]
+            if on_progress:
+                try:
+                    on_progress(0.03, notice)
+                except Exception:
+                    pass
+            continue
+
+        if notice:
+            res = dict(res)
+            if device:
+                final_notice = notice
+            elif current != selected:
+                final_notice = f"{selected} ran out of GPU memory, so these stems were created with {current}."
+            else:
+                final_notice = f"GPU memory ran out during the first attempt. Retrying {selected} completed successfully."
+            res["notice"] = final_notice
+            res["elapsed_s"] = round(time.monotonic() - started, 2)
+        return res
+    raise StemsError("Stem separation failed.")
 
 
 # ------------------------------------------------------------------ AI Mix Plan

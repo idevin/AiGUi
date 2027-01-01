@@ -367,14 +367,15 @@ class StemsLifecycleTests(unittest.TestCase):
         self.b.openChat("savedchat")
         for state in states[:-1]:
             c = self.card("saved-" + state)
-            self.assertEqual(c["state"], "stopped")
-            self.assertEqual(c["stage"], "Stopped (interrupted)")
+            self.assertEqual(c["state"], "stopped" if state in ("mixing", "exporting") else "error")
+            self.assertIn("Interrupted", c["stage"])
+            self.assertIn("Please retry", c["error"])
         self.assertEqual(self.card("saved-done")["state"], "done")
         self.assertTrue(self.card("saved-mixing")["stems"])
         self.assertFalse(self.b.busy)
         # A pending download checkpoint must not restore a separation job that no longer exists.
         items = self.b._load_chat_items(chat, keep_uids={"saved-separating"})
-        self.assertEqual(items[0]["card"]["state"], "stopped")
+        self.assertEqual(items[0]["card"]["state"], "error")
 
     def test_loading_preserves_a_live_job(self):
         uid = self.send()

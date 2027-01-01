@@ -208,6 +208,19 @@ IMAGES = DATA / "images"
 VIDEOS = DATA / "videos"
 MUSIC = DATA / "music"
 STEMS = DATA / "stems"
+
+
+def _stems_log(message):
+    """Keep a small diagnostic log for Stems cancellation reasons and failures."""
+    try:
+        path = Path(DATA) / "stems.log"
+        if path.exists() and path.stat().st_size > 256 * 1024:
+            path.replace(path.with_suffix(".log.1"))
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{stamp} {str(message).replace(chr(10), ' ')[:2000]}\n")
+    except Exception:
+        pass
 migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
@@ -1171,8 +1184,13 @@ class Backend(QObject):
             if it["kind"] == "stems" and it["card"].get("state") in STEMS_ACTIVE_STATES:
                 live = getattr(self, "_stems_jobs", {}).get(it.get("uid"))
                 if live is None or live["cancel"].is_set():
-                    it["card"] = dict(it["card"], state="stopped", stage="Stopped (interrupted)",
-                                      error="", interrupted=True)
+                    interrupted_msg = ("Stem processing was interrupted because AiGUi closed or the task is no longer running. "
+                                       "Please retry.")
+                    it["card"] = dict(it["card"], state="error", stage="Interrupted",
+                                      error=interrupted_msg, interrupted=True)
+                    if it["card"].get("stems"):
+                        it["card"].update(state="stopped", stage="Interrupted: " + interrupted_msg,
+                                          mix_error=interrupted_msg)
             if it.get("uid") and it["uid"] in keep_uids:
                 continue
             if it["card"].get("state") == "analyzing":
@@ -5342,6 +5360,8 @@ class Backend(QObject):
                     kind = (job or {}).get("kind")
                     stage = {"export": "Export stopped", "remix": "Remix stopped",
                              "enhancing": "Enhance stopped"}.get(kind, "AI Mix stopped")
+                _stems_log(f"{uid}: stop requested by the app or user at progress {float(c.get('progress') or 0):.2f} "
+                           f"({(job or {}).get('kind') or c.get('state')})")
                 c.update(state="stopped", stage=stage, error="", interrupted=False)
                 self.msgs.update_uid(uid, card=c)
             self._stems_release(uid)
@@ -5461,6 +5481,13 @@ class Backend(QObject):
         if frac is not None:
             c["progress"] = float(frac)
         self.msgs.update_uid(uid, card=c)
+        # Save occasional checkpoints so an interrupted card retains its last known progress.
+        live = self._stems_registry().get(uid)
+        if live is not None and live.get("kind") == "separate":
+            now = time.monotonic()
+            if now - live.get("_saved_at", 0.0) >= 30.0:
+                live["_saved_at"] = now
+                self._persist()
 
     def _find_stems_source(self, text):
         """Find attached audio or video from the current turn (or referenced earlier turn)."""
@@ -5505,6 +5532,14 @@ class Backend(QObject):
             # never generated as an unrelated new track, and keeps the source length.
             remix_mode = "stems_remix"
             notice = "Separating stems first. Then a remix will be built from these stems."
+        elif plug_stems.wants_ai_mix(text or ""):
+            remix_mode = "stems_mix"
+            notice = "Separating stems first. Then AI Mix will process each stem and build a mix."
+        if model == "v1-Large" and quality in ("high", "highest"):
+            slow = (f"v1-Large ({quality}) can take many minutes for a full track. "
+                    "The card will show chunk progress and estimated time left. "
+                    "Choose Medium quality or v1-Small in Stems settings for faster results.")
+            notice = (notice + " " + slow).strip()
         card = {
             "state": "separating",
             "title": Path(src_path).name,
@@ -5597,9 +5632,17 @@ class Backend(QObject):
                     raise sg.StemsError("Stem Fission finished without producing any stems.")
                 self.worker.stemsDone.emit(uid, dict(res, _stems_token=token))
             except sg.StemsCancelled:
-                self.worker.stemsFailed.emit(uid, token + "\x1f" + "stopped")
+                if cancel.is_set():
+                    self.worker.stemsFailed.emit(uid, token + "\x1f" + "stopped")
+                else:
+                    _stems_log(f"{uid}: separation ended unexpectedly without a cancellation request")
+                    self.worker.stemsFailed.emit(
+                        uid, token + "\x1f" + "Stem separation ended unexpectedly. Please retry.")
             except Exception as exc:
-                self.worker.stemsFailed.emit(uid, token + "\x1f" + (str(exc) or exc.__class__.__name__))
+                message = str(exc) or exc.__class__.__name__
+                _stems_log(f"{uid}: separation failed: {message}")
+                self.worker.stemsFailed.emit(uid, token + "\x1f" + message)
+
 
         try:
             threading.Thread(target=_work, daemon=True, name=f"stems-{uid}").start()
@@ -5659,21 +5702,44 @@ class Backend(QObject):
                     vram_peak_mb=res.get("vram_peak_mb") or 0.0,
                     device=res.get("device") or "",
                 )
-            elif err == "stopped":
+                if res.get("model"):
+                    c["model"] = res["model"]
+                if res.get("notice"):
+                    c["notice"] = res["notice"]
+                else:
+                    c["notice"] = ""
+            elif err == "stopped" and (live is None or live["cancel"].is_set()):
                 c.update(state="stopped", stage="Stopped", error="")
             else:
+                if err == "stopped":
+                    err = "Stem separation ended unexpectedly. Please retry."
                 c.update(state="error", stage="Failed", error=err or "Separation failed")
             if res is None and spec.get("remix_mode"):
-                c["notice"] = "Stem separation did not finish, so the remix was not started."
+                action = "AI Mix" if spec.get("remix_mode") == "stems_mix" else "remix"
+                c["notice"] = f"Stem separation did not finish, so the {action} was not started."
             self.msgs.update_uid(uid, card=c)
             self._stems_release(uid)
             if res is not None and spec.get("remix_mode"):
+                is_mix = spec.get("remix_mode") == "stems_mix"
                 try:
                     _, cur = self._stems_message(uid)
-                    self._start_stems_mix(uid, dict(cur["card"]), instruction=spec.get("request", ""), remix=True)
-                    notice = "Stems are ready. Building a remix from these stems…"
+                    if is_mix:
+                        instruction = ("Process each individual stem with its own suitable EQ, compression, levels and effects, "
+                                       "then combine the processed stems into one balanced mix. User request: "
+                                       + spec.get("request", ""))
+                        self._start_stems_mix(uid, dict(cur["card"]), instruction=instruction, remix=False, auto_mix=True)
+                        live_mix = self._stems_registry().get(uid)
+                        if live_mix is None:
+                            raise sg.StemsError("another task is still running. Start AI Mix from this card when it finishes.")
+                        notice = "Stems are ready. AI Mix is processing each stem and building a mix…"
+                    else:
+                        self._start_stems_mix(uid, dict(cur["card"]), instruction=spec.get("request", ""), remix=True)
+                        notice = "Stems are ready. Building a remix from these stems…"
                 except Exception as exc:
-                    notice = f"Stems are ready. The remix could not be started: {exc or exc.__class__.__name__}"
+                    action = "AI Mix" if is_mix else "remix"
+                    notice = f"Stems are ready. The {action} could not be started: {exc or exc.__class__.__name__}"
+                if res.get("notice"):
+                    notice += " " + res["notice"]
                 _, updated = self._stems_message(uid)
                 if updated:
                     self.msgs.update_uid(uid, card=dict(updated["card"], notice=notice))
@@ -5771,7 +5837,7 @@ class Backend(QObject):
     def _stems_labels(self, c):
         return {st.get("name"): st.get("label") for st in c.get("stems") or [] if st.get("label")}
 
-    def _start_stems_mix(self, uid, c, instruction=None, fmt="", remix=False):
+    def _start_stems_mix(self, uid, c, instruction=None, fmt="", remix=False, auto_mix=False):
         if self._busy or uid in self._stems_registry():
             self.errorOccurred.emit("Wait for the current task to finish or stop it before mixing or exporting stems.")
             return
@@ -5795,6 +5861,8 @@ class Backend(QObject):
         plan["stems"] = stems_cfg
 
         live = self._stems_new_job(uid, mode)
+        if auto_mix:
+            live["auto_mix"] = True
         cancel, token = live["cancel"], live["token"]
         stage = {"remix": f"Remix: planning from stems with {mix_model}...",
                  "ai_mix": f"AI Mix: analyzing stems & asking {mix_model}..."}.get(mode, "Exporting mix...")
@@ -5829,9 +5897,21 @@ class Backend(QObject):
                 else:
                     render_plan = plan
                     if ai:
-                        render_plan = sg.generate_ai_mix_plan(
-                            stems_map, model=mix_model, ollama_url=ollama_url,
-                            instruction=instruction or "", cancel=cancel)
+                        try:
+                            render_plan = sg.generate_ai_mix_plan(
+                                stems_map, model=mix_model, ollama_url=ollama_url,
+                                instruction=instruction or "", cancel=cancel)
+                        except sg.StemsCancelled:
+                            raise
+                        except Exception as exc:
+                            if not live.get("auto_mix") or cancel.is_set():
+                                raise
+                            _stems_log(f"{uid}: automatic AI Mix used local DSP fallback: {exc}")
+                            render_plan = plug_stems.default_ai_mix_plan(stems_map.keys())
+                            render_plan["summary"] = (
+                                f"AI Mix could not get a plan from {mix_model} ({exc}). "
+                                "Used local DSP processing for each stem instead.")
+                            render_plan["fallback"] = True
                     if cancel.is_set():
                         raise sg.StemsCancelled("cancelled")
                     if ai:
