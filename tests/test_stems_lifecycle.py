@@ -66,6 +66,15 @@ class FakeDownloader:
         self.state = "cancelled"
 
 
+class ThreadingProxy:
+    """Replace app threads without affecting other modules' background threads."""
+    def __init__(self, thread):
+        self.Thread = thread
+
+    def __getattr__(self, name):
+        return getattr(threading, name)
+
+
 class StemsLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -167,7 +176,7 @@ class StemsLifecycleTests(unittest.TestCase):
                     def start(self):
                         pass
 
-                with mock.patch.object(app.threading, "Thread", Deferred):
+                with mock.patch.object(app, "threading", ThreadingProxy(Deferred)):
                     uid = self.send()
                 self.assertEqual(self.card(uid)["stage"], "Starting Stem Fission...")
                 self.assertTrue(self.b.busy)
@@ -272,7 +281,7 @@ class StemsLifecycleTests(unittest.TestCase):
             def start(self):
                 raise RuntimeError("can't start new thread")
 
-        with mock.patch.object(app.threading, "Thread", Broken):
+        with mock.patch.object(app, "threading", ThreadingProxy(Broken)):
             uid = self.send()
         self.assertEqual(self.card(uid)["state"], "error")
         self.assertIn("can't start new thread", self.card(uid)["error"])
