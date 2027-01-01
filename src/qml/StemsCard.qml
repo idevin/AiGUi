@@ -13,10 +13,11 @@ Rectangle {
     property var info: ({})
     property string uid: ""
 
-    readonly property bool busy: info.state === "separating" || info.state === "generating" || info.state === "mixing"
+    readonly property bool busy: ["separating", "starting", "downloading", "queued", "generating", "mixing", "exporting"].indexOf(info.state) >= 0
+    readonly property bool hasStems: !!(info.stems && info.stems.length > 0)
     readonly property bool failed: info.state === "error"
     readonly property bool stopped: info.state === "stopped"
-    readonly property bool done: info.state === "done" && !!(info.stems && info.stems.length > 0)
+    readonly property bool done: (info.state === "done" || info.state === "stopped") && hasStems
     readonly property var stemsList: info.stems || []
     readonly property string playingKey: backend.stemsPlaying || ""
 
@@ -160,7 +161,7 @@ Rectangle {
                     text: {
                         if (card.busy) return card.info.stage || qsTr("Separating stems...")
                         if (card.failed) return card.info.error || qsTr("Separation failed")
-                        if (card.stopped) return qsTr("Stopped")
+                        if (card.stopped) return card.info.stage || qsTr("Stopped")
                         const bits = []
                         if (card.info.model) bits.push(card.info.model)
                         if (card.info.quality) bits.push(card.info.quality)
@@ -176,7 +177,7 @@ Rectangle {
                 visible: card.busy
                 text: qsTr("Stop")
                 glyph: "stop"
-                onClicked: backend.stop()
+                onClicked: backend.stopStems(card.uid)
             }
         }
 
@@ -188,6 +189,38 @@ Rectangle {
             to: 1
             value: Number(card.info.progress || 0)
             indeterminate: Number(card.info.progress || 0) <= 0.02
+        }
+
+        TextEdit {
+            objectName: "stemsCardNotice"
+            visible: !!(card.info.notice)
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: card.info.notice || ""
+            color: "#fcfcfc"
+            font: Theme.smallFont
+            wrapMode: Text.Wrap
+            readOnly: true
+            selectByMouse: true
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#fcfcfc"
+        }
+
+        TextEdit {
+            objectName: "stemsCardMixError"
+            visible: !!(card.info.mix_error)
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: card.info.mix_error || ""
+            color: Theme.danger
+            font: Theme.smallFont
+            wrapMode: Text.Wrap
+            readOnly: true
+            selectByMouse: true
+            textFormat: TextEdit.PlainText
+            selectionColor: Theme.accent
+            selectedTextColor: "#fcfcfc"
         }
 
         // ---- AI mix summary badge (when an AI mix plan was applied) ----

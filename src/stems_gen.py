@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import collections
 import json
 import math
 import os
@@ -36,6 +37,7 @@ AIGUI_HOME = Path(os.environ.get("AIGUI_HOME") or (Path.home() / "AIGUI"))
 MODELS_DIR = Path(os.environ.get("AIGUI_STEMS_MODELS") or (AIGUI_HOME / "models" / "stem_fission"))
 VENV_PYTHON = Path(os.environ.get("AIGUI_STEMS_PYTHON") or (AIGUI_HOME / "venvs" / "stem-fission" / "bin" / "python"))
 WORKER_SCRIPT = Path(__file__).resolve().parent / "stems_worker.py"
+_POPEN_TYPE = subprocess.Popen
 
 OLLAMA_URL = os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434"
 COMFY_URL = os.environ.get("AIGUI_COMFY_URL") or "http://127.0.0.1:8188"
@@ -376,6 +378,59 @@ class Downloader:
             raise StemsCancelled()
 
 
+class StemsCancel(threading.Event):
+    """Cancellation event that immediately terminates every subprocess of a Stems job."""
+
+    def __init__(self):
+        super().__init__()
+        self._process_lock = threading.RLock()
+        self._processes = []
+
+    def attach(self, proc, group=False):
+        with self._process_lock:
+            self._processes.append((proc, group))
+            if self.is_set():
+                self._terminate(proc, group)
+
+    def detach(self, proc):
+        with self._process_lock:
+            self._processes = [(p, g) for p, g in self._processes if p is not proc]
+
+    def _terminate(self, proc, group):
+        def send(sig):
+            try:
+                if group:
+                    os.killpg(proc.pid, sig)
+                elif proc.poll() is None:
+                    proc.send_signal(sig)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
+
+        send(signal.SIGTERM)
+
+        def force():
+            # The worker is the leader of its own process group. Kill remaining children too.
+            send(signal.SIGKILL)
+
+        timer = threading.Timer(2.0, force)
+        timer.daemon = True
+        timer.start()
+
+    def cancel(self):
+        with self._process_lock:
+            if self.is_set():
+                return
+            self.set()
+            for proc, group in list(self._processes):
+                self._terminate(proc, group)
+
+
 # ------------------------------------------------------------------ VRAM Management
 def free_vram(ollama_url=None, comfy_url=None):
     """Unload Ollama models and free ComfyUI VRAM before running 7 GB Large models."""
@@ -488,7 +543,9 @@ def _prepare_wav(input_path, temp_wav, cancel=None):
         "-vn", "-ac", "2", "-c:a", "pcm_f32le",
         str(temp_wav),
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    if isinstance(cancel, StemsCancel):
+        cancel.attach(proc, group=True)
     try:
         while proc.poll() is None:
             if cancel is not None and cancel.is_set():
@@ -503,6 +560,8 @@ def _prepare_wav(input_path, temp_wav, cancel=None):
             err = (proc.stderr.read().decode("utf-8", errors="replace").strip().splitlines() or ["ffmpeg failed"])[-1]
             raise StemsError(f"Could not decode input audio: {err}")
     finally:
+        if isinstance(cancel, StemsCancel) and not cancel.is_set():
+            cancel.detach(proc)
         if proc.poll() is None:
             proc.kill()
 
@@ -608,13 +667,31 @@ def separate_audio(
         if dereverb and "vocals" in req_stems:
             cmd.append("--dereverb")
 
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1, start_new_session=True,
-        )
+        if cancel is not None and cancel.is_set():
+            raise StemsCancelled("Separation cancelled")
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, start_new_session=True,
+            )
+        except Exception as exc:
+            raise StemsError(f"Could not start Stem Fission worker: {exc or exc.__class__.__name__}") from exc
+        if isinstance(cancel, StemsCancel):
+            cancel.attach(proc, group=True)
 
         done_payload = None
         err_payload = None
+        stderr_chunks = collections.deque(maxlen=200)
+        stderr_reader = None
+        if isinstance(proc, _POPEN_TYPE):
+            def _drain_stderr():
+                try:
+                    for chunk in iter(lambda: proc.stderr.readline(), ""):
+                        stderr_chunks.append(chunk[-4000:])
+                except Exception:
+                    pass
+            stderr_reader = threading.Thread(target=_drain_stderr, daemon=True)
+            stderr_reader.start()
 
         def _kill_proc():
             if proc.poll() is None:
@@ -657,6 +734,8 @@ def separate_audio(
                     ev = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(ev, dict):
+                    continue
                 typ = ev.get("type")
                 if typ == "progress":
                     prog(ev.get("frac", 0.5), ev.get("stage", "Separating…"))
@@ -665,9 +744,17 @@ def separate_audio(
                 elif typ == "error":
                     err_payload = ev
             proc.wait()
+        except Exception:
+            if proc.poll() is None:
+                _kill_proc()
+            raise
         finally:
             stop_watch.set()
             watcher.join(timeout=1)
+            if stderr_reader is not None:
+                stderr_reader.join(timeout=1)
+            if isinstance(cancel, StemsCancel) and not cancel.is_set():
+                cancel.detach(proc)
 
         if cancel is not None and cancel.is_set():
             raise StemsCancelled("Separation cancelled")
@@ -675,11 +762,17 @@ def separate_audio(
         if err_payload:
             raise StemsError(err_payload.get("error") or "Separation failed")
         if proc.returncode != 0 or not done_payload:
-            stderr_tail = (proc.stderr.read() or "").strip().splitlines()
+            stderr_text = "".join(stderr_chunks) if stderr_reader is not None else (proc.stderr.read() or "")
+            stderr_tail = stderr_text.strip().splitlines()
             tail = stderr_tail[-1] if stderr_tail else f"worker exited with code {proc.returncode}"
             raise StemsError(f"Stem separation failed: {tail}")
 
         raw_stems = done_payload.get("stems") or {}
+        if not isinstance(raw_stems, dict) or not raw_stems:
+            raise StemsError("Stem Fission worker finished without producing any stems.")
+        for name, path in raw_stems.items():
+            if not path or not Path(path).is_file() or Path(path).stat().st_size == 0:
+                raise StemsError(f"Stem Fission worker did not produce a usable file for {name}.")
         if preset == "vocals_inst":
             inst_path = _sum_instrumental(raw_stems, out_dir / "instrumental.wav")
             for k in ("drums", "bass", "other"):
@@ -692,6 +785,8 @@ def separate_audio(
             if inst_path:
                 raw_stems["other"] = inst_path
 
+        if cancel is not None and cancel.is_set():
+            raise StemsCancelled("Separation cancelled")
         prog(0.95, "Analyzing separated stems…")
         stems_list = []
         order = [s for s in STEM_ORDER if s in raw_stems] + [s for s in raw_stems if s not in STEM_ORDER]
@@ -715,6 +810,8 @@ def separate_audio(
                 "solo": False,
             })
 
+        if cancel is not None and cancel.is_set():
+            raise StemsCancelled("Separation cancelled")
         return {
             "out_dir": str(out_dir),
             "model": model,

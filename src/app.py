@@ -834,6 +834,9 @@ def setup_tray(app, backend, window):
         return None
 
 
+STEMS_ACTIVE_STATES = ("separating", "starting", "downloading", "generating", "mixing", "exporting", "queued")
+
+
 class Backend(QObject):
     modelsChanged = Signal()
     currentModelChanged = Signal()
@@ -1132,6 +1135,11 @@ class Backend(QObject):
                           "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
                           "toolLog": m.get("toolLog") or [], "usage": m.get("usage") or {}})
             it = items[-1]
+            if it["kind"] == "stems" and it["card"].get("state") in STEMS_ACTIVE_STATES:
+                live = getattr(self, "_stems_jobs", {}).get(it.get("uid"))
+                if live is None or live["cancel"].is_set():
+                    it["card"] = dict(it["card"], state="stopped", stage="Stopped (interrupted)",
+                                      error="", interrupted=True)
             if it.get("uid") and it["uid"] in keep_uids:
                 continue
             if it["card"].get("state") == "analyzing":
@@ -1994,7 +2002,7 @@ class Backend(QObject):
         if kind == "stems":
             mid = card.get("model") or sg.DEFAULT_MODEL
             label = (sg.MODELS.get(mid) or {}).get("label") or mid
-            running = card.get("state") in ("separating", "generating", "mixing", "queued", "starting")
+            running = card.get("state") in ("separating", "generating", "mixing", "queued", "starting", "downloading", "exporting")
             return {"skill": "stems", "model": label, "note": "Stems  ·  Stem Fission", "running": running}
         if kind in ("video", "music", "image"):
             label = card.get("label") or m.get("modelName") or ""
@@ -3356,12 +3364,7 @@ class Backend(QObject):
             if waiting:
                 self._music_waiting = None
                 self._finish_music(waiting["uid"], None, "stopped")
-        if self._stems_cancel is not None:
-            self._stems_cancel.set()
-            waiting = getattr(self, "_stems_waiting", None)
-            if waiting:
-                self._stems_waiting = None
-                self._finish_stems(waiting["uid"], None, "stopped")
+        self._stop_stems()
         if hasattr(self, "_stem_player") and self._stem_player is not None:
             self._stem_player.stop()
         if getattr(self, "_chat_wait_active", False):
@@ -4383,10 +4386,10 @@ class Backend(QObject):
         current, _earlier = sctx.split_attachments(self.msgs.items)
         return [e["path"] for e in current if e["type"] == "audio"]
 
-    def _maybe_music_turn(self, text):
+    def _maybe_music_turn(self, text, _source="", _capture=False):
         if not self._plugins.enabled("music"):
             return False
-        audio = self._turn_audio_attachments()
+        audio = [_source] if _source else self._turn_audio_attachments()
         msel = None
         if not audio and (sctx.references_result(text) or sctx.references_file(text)
                           or re.search(r"remix|ремикс", text, re.I)):
@@ -4441,6 +4444,8 @@ class Backend(QObject):
             job["kind"] = "remix"
         else:
             job["kind"] = "t2m"
+        if _capture:
+            return job
         self._start_music(job)
         return True
 
@@ -4807,6 +4812,146 @@ class Backend(QObject):
             return False
         return self._stems_downloader.start(model, dereverb=dereverb)
 
+    @contextmanager
+    def _route_to_uid(self, uid):
+        owner = self._owner_of_uid(uid)
+        with (self._route_to(owner) if owner else _nullcontext()):
+            yield
+
+    def _stems_message(self, uid):
+        i = self.msgs.row_of(uid)
+        return i, (self.msgs.items[i] if i >= 0 else None)
+
+    def _stems_registry(self):
+        if not hasattr(self, "_stems_jobs"):
+            self._stems_jobs = {}
+        return self._stems_jobs
+
+    def _stems_new_job(self, uid, kind):
+        self._ensure_chat()
+        self._bind_uid(uid)
+        cancel = sg.StemsCancel()
+        self._stems_registry()[uid] = {"cancel": cancel, "kind": kind, "token": uuid.uuid4().hex}
+        self._stems_cancel = cancel
+        self._set_busy(True)
+        return self._stems_jobs[uid]
+
+    def _stems_release(self, uid):
+        job = self._stems_registry().pop(uid, None)
+        if job is not None and self._stems_cancel is job["cancel"]:
+            self._stems_cancel = None
+        waiting = getattr(self, "_stems_waiting", None)
+        if waiting and waiting.get("uid") == uid:
+            self._stems_waiting = None
+        active = []
+        for m in self.msgs.items:
+            if m.get("kind") == "stems":
+                live = self._stems_jobs.get(m.get("uid"))
+                if live is not None and not live["cancel"].is_set():
+                    active.append(live)
+        self._stems_cancel = active[-1]["cancel"] if active else (
+            self._stems_cancel if job is None else None)
+        other = any(getattr(self, k, None) is not None for k in
+                    ("_translate_cancel", "_image_cancel", "_video_cancel", "_music_cancel"))
+        other = other or getattr(self, "_reply", None) is not None
+        if not active and not other:
+            self._stems_cancel = None
+            self._set_busy(False)
+
+    @Slot(str)
+    def stopStems(self, uid):
+        with self._route_to_uid(uid):
+            self._stop_stems(uid)
+
+    def _stop_stems(self, only_uid=None):
+        """Immediately stop Stems jobs, including jobs that have not started a worker."""
+        jobs = self._stems_registry()
+        uids = []
+        for m in self.msgs.items:
+            uid = m.get("uid")
+            if m.get("kind") != "stems" or (only_uid is not None and uid != only_uid):
+                continue
+            if (m.get("card") or {}).get("state") in STEMS_ACTIVE_STATES or uid in jobs:
+                uids.append(uid)
+        waiting = getattr(self, "_stems_waiting", None)
+        if waiting and (only_uid is None or waiting.get("uid") == only_uid):
+            if waiting["uid"] not in uids:
+                uids.append(waiting["uid"])
+        legacy = getattr(self, "_stems_cancel", None)
+        if not uids:
+            if only_uid is None and legacy is not None:
+                legacy.set()
+                self._stems_cancel = None
+                if not any(getattr(self, k, None) is not None for k in
+                           ("_translate_cancel", "_image_cancel", "_video_cancel", "_music_cancel", "_reply")):
+                    self._set_busy(False)
+                    self._persist()
+            return
+
+        for uid in uids:
+            job = jobs.get(uid)
+            cancel = job["cancel"] if job is not None else (legacy if only_uid is None or len(uids) == 1 else None)
+            if cancel is not None:
+                if isinstance(cancel, sg.StemsCancel):
+                    cancel.cancel()
+                else:
+                    cancel.set()
+            waiting = getattr(self, "_stems_waiting", None)
+            if waiting and waiting.get("uid") == uid:
+                self._stems_waiting = None
+                dl = getattr(self, "_stems_downloader", None)
+                shared = False
+                states = [sess.get("state") or {} for sess in self._bg.values()]
+                if self._route_cid and self._route_saved_state:
+                    states.append(self._route_saved_state)
+                for uid2, other in jobs.items():
+                    if uid2 == uid or other["cancel"].is_set():
+                        continue
+                    for st in states + [self._snapshot_run_state()]:
+                        w = st.get("_stems_waiting")
+                        if w and w.get("uid") == uid2 and w.get("model") == waiting.get("model"):
+                            shared = True
+                if (dl is not None and not shared and dl.model_id == waiting.get("model")
+                        and not getattr(self, "_tasks_closing", False)):
+                    try:
+                        dl.cancel()
+                        self._task_drop("download-stems")
+                    except Exception:
+                        pass
+            _, m = self._stems_message(uid)
+            if m:
+                c = dict(m.get("card") or {})
+                stage = "Stopped"
+                if c.get("stems"):
+                    stage = "Export stopped" if (job and job["kind"] == "export") or c.get("state") == "exporting" \
+                        else "AI Mix stopped"
+                c.update(state="stopped", stage=stage, error="", interrupted=False)
+                self.msgs.update_uid(uid, card=c)
+            self._stems_release(uid)
+        self._persist()
+
+    def _stems_watch_download(self):
+        timer = getattr(self, "_stems_download_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setInterval(500)
+            timer.timeout.connect(self._stems_poll_downloads)
+            self._stems_download_timer = timer
+        timer.start()
+
+    def _stems_poll_downloads(self):
+        snap = self._stems_downloader.snapshot()
+        if getattr(self, "_stems_waiting", None):
+            self._on_stems_download_here(snap, emit=False)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is not None and sess["state"].get("_stems_waiting"):
+                with self._route_to(cid):
+                    self._on_stems_download_here(snap, emit=False)
+        if not getattr(self, "_stems_waiting", None) and not any(
+                sess["state"].get("_stems_waiting") for sess in self._bg.values()):
+            self._stems_download_timer.stop()
+
     def _on_stems_download(self, snap):
         self._note_download_task("stems", snap)
         self._on_stems_download_here(snap)
@@ -4820,25 +4965,64 @@ class Backend(QObject):
         if emit:
             self.pluginsChanged.emit()
         job = getattr(self, "_stems_waiting", None)
-        if not job or snap.get("model") != job["model"]:
+        if not job:
             return
         uid = job["uid"]
-        if self._stems_cancel is not None and self._stems_cancel.is_set():
+        live = self._stems_registry().get(uid)
+        if live is not None and live["cancel"].is_set():
+            self._stems_waiting = None
             return
-        if snap.get("state") == "waiting_network":
-            self._stems_status(uid, f"Waiting for network... ({snap.get('percent', 0)}%)")
-        elif snap.get("state") == "downloading":
-            self._stems_status(uid, f"Downloading {job['model']} {snap.get('percent', 0)}% "
-                                    f"({sg.fmt_mb(snap.get('done'))} / {sg.fmt_mb(snap.get('total'))})...")
-        elif snap.get("state") == "done" or sg.model_ready(job["model"], dereverb=job.get("dereverb", False)):
-            self._stems_waiting = None
-            self._run_stems_job(job)
-        elif snap.get("state") in ("error", "cancelled"):
-            if self._stems_downloader.running and self._stems_downloader.model_id == job["model"]:
+        try:
+            # Use the current state: queued notifications can belong to an earlier download.
+            dl = self._stems_downloader
+            current = dl.snapshot()
+            if current.get("model"):
+                snap = current
+            state = snap.get("state")
+            if sg.model_ready(job["model"], dereverb=job.get("dereverb", False)):
+                if state not in ("downloading", "waiting_network") or snap.get("model") != job["model"] or not dl.running:
+                    self._stems_waiting = None
+                    self._run_stems_job(job)
+                    return
+            if snap.get("model") != job["model"]:
+                self._stems_waiting = None
+                self._finish_stems(uid, None,
+                    f"Stem Fission download failed: the download switched from {job['model']} to {snap.get('model')}.")
                 return
+            pct = max(0, min(100, int(snap.get("percent") or 0)))
+            if state == "waiting_network":
+                self._stems_status(uid, f"Downloading model… {job['model']} — waiting for network ({pct}%)", pct / 100)
+            elif state == "downloading":
+                self._stems_status(uid, f"Downloading model… {job['model']} {pct}% "
+                                   f"({sg.fmt_mb(snap.get('done'))} / {sg.fmt_mb(snap.get('total'))})", pct / 100)
+            elif state in ("error", "cancelled", "done", "idle"):
+                self._stems_waiting = None
+                if state == "cancelled":
+                    msg = "Stem Fission download was cancelled."
+                elif state == "error":
+                    msg = "Stem Fission download failed: " + (snap.get("error") or "unknown error")
+                else:
+                    msg = f"Stem Fission download failed: {job['model']} weights are missing or incomplete."
+                self._finish_stems(uid, None, msg)
+                return
+            _, m = self._stems_message(uid)
+            if m and self._stems_waiting is job:
+                c = dict(m.get("card") or {})
+                if c.get("state") != "downloading":
+                    c["state"] = "downloading"
+                    self.msgs.update_uid(uid, card=c)
+            if getattr(self, "_stems_waiting", None) is job and not dl.running:
+                # The worker ended between reading its state and checking whether it is alive.
+                latest = dl.snapshot()
+                if latest.get("state") not in ("downloading", "waiting_network"):
+                    if latest != snap:
+                        self._on_stems_download_here(latest, emit=False)
+                else:
+                    self._stems_waiting = None
+                    self._finish_stems(uid, None, "Stem Fission download failed: the download worker stopped unexpectedly.")
+        except Exception as exc:
             self._stems_waiting = None
-            msg = ("Stem Fission download failed: " + (snap.get("error") or "")) if snap.get("state") == "error"                 else "Stem Fission download was cancelled."
-            self._finish_stems(uid, None, msg)
+            self._finish_stems(uid, None, f"Stem Fission download failed: {exc or exc.__class__.__name__}")
 
     @Slot()
     def cancelStemsDownload(self):
@@ -4850,10 +5034,12 @@ class Backend(QObject):
             self._stems_downloader.start(self._stems_model(), dereverb=self._stems_dereverb())
 
     def _stems_status(self, uid, stage, frac=None):
-        _, m = self.msgs.find_uid(uid)
+        _, m = self._stems_message(uid)
         if not m:
             return
         c = dict(m.get("card") or {})
+        if c.get("state") not in STEMS_ACTIVE_STATES:
+            return
         c["stage"] = stage
         if frac is not None:
             c["progress"] = float(frac)
@@ -4891,6 +5077,27 @@ class Backend(QObject):
 
         uid = uuid.uuid4().hex[:12]
         out_dir = STEMS / uid
+        wants_remix = bool(re.search(r"\b(?:remix(?:es|ed|ing)?|re-mix)\b|ремикс", text or "", re.I))
+        if re.search(r"(?:\bno\b|\bwithout\b|\bdon't\b|\bdo not\b|без|не нужно|не надо|не)\s+(?:make\s+|do\s+|делать\s+|делай\s+)?(?:a\s+)?(?:remix|ремикс)", text or "", re.I):
+            wants_remix = False
+        remix_job = None
+        notice = ""
+        remix_mode = ""
+        if wants_remix:
+            try:
+                if src_type == "audio" and self._plugins.enabled("music"):
+                    music_text = text if re.search(r"remix|ремикс", text, re.I) else "remix " + text
+                    remix_job = self._maybe_music_turn(music_text, _source=str(src_path), _capture=True) or None
+            except Exception as exc:
+                notice = f"The Music remix could not be prepared: {exc or exc.__class__.__name__}. "
+            if remix_job:
+                remix_mode = "music"
+                notice = "Separating stems first. Then the Music skill will remix the original track."
+            else:
+                remix_mode = "ai_mix"
+                reason = "the Music skill is disabled" if not self._plugins.enabled("music") else \
+                    "a Music remix is not available for this file"
+                notice += f"Separating stems first. Then an AI mix of the stems will be created, because {reason}."
         card = {
             "state": "separating",
             "title": Path(src_path).name,
@@ -4905,11 +5112,11 @@ class Backend(QObject):
             "stage": "Starting Stem Fission...",
             "stems": [],
             "error": "",
+            "notice": notice,
         }
         self.msgs.append({"msgRole": "assistant", "kind": "stems", "uid": uid, "card": card,
                           "modelName": model, "content": ""})
-        self._set_busy(True)
-        self._stems_cancel = threading.Event()
+        self._stems_new_job(uid, "separate")
         job = {
             "uid": uid,
             "source": str(src_path),
@@ -4918,25 +5125,56 @@ class Backend(QObject):
             "quality": quality,
             "preset": preset,
             "dereverb": dereverb,
+            "remix_mode": remix_mode,
+            "remix_job": remix_job,
+            "request": text or "",
         }
-        if not sg.model_ready(model, dereverb=dereverb):
-            self._stems_waiting = job
-            snap = self._stems_downloader.snapshot()
-            if not (self._stems_downloader.running and snap.get("model") == model):
-                self._stems_downloader.start(model, dereverb=dereverb)
-            self._stems_status(uid, f"Downloading {model} weights...")
-        else:
-            self._run_stems_job(job)
+        self._stems_jobs[uid]["spec"] = job
+        try:
+            if not sg.model_ready(model, dereverb=dereverb):
+                self._stems_waiting = job
+                card = dict(card, state="downloading", stage="Downloading model… (0%)")
+                self.msgs.update_uid(uid, card=card)
+                dl = self._stems_downloader
+                snap = dl.snapshot()
+                if not (dl.running and snap.get("model") == model and dl.dereverb == dereverb
+                        and snap.get("state") in ("downloading", "waiting_network") and not dl._cancel.is_set()):
+                    dl.start(model, dereverb=dereverb)
+                if self._stems_waiting is job:
+                    self._on_stems_download_here(dl.snapshot(), emit=False)
+                if self._stems_waiting is job:
+                    self._stems_watch_download()
+            else:
+                self._run_stems_job(job)
+        except Exception as exc:
+            self._finish_stems(uid, None, f"Could not start Stems: {exc or exc.__class__.__name__}")
         self._persist()
         return True
 
     def _run_stems_job(self, job):
         uid = job["uid"]
-        cancel = self._stems_cancel
+        live = self._stems_registry().get(uid)
+        if live is None:
+            return
+        cancel = live["cancel"]
+        if cancel.is_set() or live.get("started"):
+            return
+        live["started"] = True
+        self._stems_status(uid, "Starting Stem Fission...", 0.0)
+        _, m = self._stems_message(uid)
+        if m:
+            self.msgs.update_uid(uid, card=dict(m["card"], state="separating"))
         ollama_url = getattr(self, "_url", None) or sg.OLLAMA_URL
+        token = live["token"]
+
+        def progress(f, stage):
+            if not cancel.is_set():
+                self.worker.stemsProgress.emit(uid, float(f), token + "\x1f" + str(stage))
 
         def _work():
             try:
+                if cancel.is_set():
+                    return
                 res = sg.separate_audio(
                     job["source"],
                     job["out_dir"],
@@ -4945,29 +5183,63 @@ class Backend(QObject):
                     preset=job["preset"],
                     dereverb=job["dereverb"],
                     cancel=cancel,
-                    on_progress=lambda f, s: self.worker.stemsProgress.emit(uid, float(f), str(s)),
+                    on_progress=progress,
                     ollama_url=ollama_url,
                 )
-                self.worker.stemsDone.emit(uid, res)
+                if not isinstance(res, dict) or not res.get("stems"):
+                    raise sg.StemsError("Stem Fission finished without producing any stems.")
+                self.worker.stemsDone.emit(uid, dict(res, _stems_token=token))
             except sg.StemsCancelled:
-                self.worker.stemsFailed.emit(uid, "stopped")
+                self.worker.stemsFailed.emit(uid, token + "\x1f" + "stopped")
             except Exception as exc:
-                self.worker.stemsFailed.emit(uid, str(exc) or exc.__class__.__name__)
+                self.worker.stemsFailed.emit(uid, token + "\x1f" + (str(exc) or exc.__class__.__name__))
 
-        threading.Thread(target=_work, daemon=True, name=f"stems-{uid}").start()
+        try:
+            threading.Thread(target=_work, daemon=True, name=f"stems-{uid}").start()
+        except Exception as exc:
+            self._finish_stems(uid, None, f"Could not start Stem Fission worker: {exc or exc.__class__.__name__}")
+
+    def _stems_token_text(self, uid, value):
+        """Return untagged text, or None when the notification belongs to an old job."""
+        value = str(value or "")
+        if "\x1f" not in value:
+            return value
+        token, value = value.split("\x1f", 1)
+        live = self._stems_registry().get(uid)
+        if live is None or live["token"] != token:
+            return None
+        return value
 
     def _on_stems_progress(self, uid, frac, stage):
+        if self._uid_deleted(uid):
+            return
         with self._route_to_uid(uid):
-            self._stems_status(uid, stage, frac)
+            stage = self._stems_token_text(uid, stage)
+            if stage is not None:
+                self._stems_status(uid, stage, frac)
 
     def _finish_stems(self, uid, res, err):
+        if self._uid_deleted(uid):
+            live = self._stems_registry().pop(uid, None)
+            if live is not None:
+                live["cancel"].cancel()
+            return
         with self._route_to_uid(uid):
-            self._stems_cancel = None
-            self._set_busy(False)
-            _, m = self.msgs.find_uid(uid)
+            _, m = self._stems_message(uid)
+            live = self._stems_registry().get(uid)
             if not m:
                 return
             c = dict(m.get("card") or {})
+            if c.get("state") not in STEMS_ACTIVE_STATES:
+                return
+            if live is None and c.get("state") not in ("separating", "starting"):
+                return
+            if isinstance(res, dict) and res.get("_stems_token"):
+                if live is None or res["_stems_token"] != live["token"]:
+                    return
+            spec = (live or {}).get("spec") or {}
+            if res is not None and (not isinstance(res, dict) or not res.get("stems")):
+                res, err = None, "Stem Fission finished without producing any stems."
             if res is not None:
                 c.update(
                     state="done",
@@ -4984,23 +5256,59 @@ class Backend(QObject):
                 c.update(state="stopped", stage="Stopped", error="")
             else:
                 c.update(state="error", stage="Failed", error=err or "Separation failed")
+            if res is None and spec.get("remix_mode"):
+                c["notice"] = "Stem separation did not finish, so the remix was not started."
             self.msgs.update_uid(uid, card=c)
+            self._stems_release(uid)
+            if res is not None and spec.get("remix_mode"):
+                try:
+                    if spec["remix_mode"] == "music" and self._plugins.enabled("music"):
+                        self._start_music(dict(spec["remix_job"]))
+                        notice = "Stems are ready. The Music remix of the original track was started as a separate card."
+                    else:
+                        self.aiMixStems(uid, "Create a fresh, distinctive mix of these stems. " + spec.get("request", ""))
+                        notice = "Stems are ready. The Music remix was not run; an AI mix of the separated stems was started instead."
+                except Exception as exc:
+                    notice = f"Stems are ready. The remix could not be started: {exc or exc.__class__.__name__}"
+                    if spec["remix_mode"] == "music" and getattr(self, "_music_cancel", None) is not None:
+                        try:
+                            self._music_cancel.set()
+                        finally:
+                            self._music_cancel = None
+                            self._music_waiting = None
+                        for item in list(self.msgs.items):
+                            mc = item.get("card") or {}
+                            if item.get("kind") == "music" and mc.get("state") == "generating":
+                                self.msgs.update_uid(item["uid"], card=dict(mc, state="error", error=str(exc)))
+                        self._set_busy(False)
+                _, updated = self._stems_message(uid)
+                if updated:
+                    self.msgs.update_uid(uid, card=dict(updated["card"], notice=notice))
             self._persist()
 
     def _on_stems_done(self, uid, res):
-        self._finish_stems(uid, res, "")
+        if res is None:
+            self._finish_stems(uid, None, "Stem Fission finished without producing any stems.")
+        else:
+            self._finish_stems(uid, res, "")
 
     def _on_stems_failed(self, uid, err):
-        self._finish_stems(uid, None, err)
+        if self._uid_deleted(uid):
+            self._finish_stems(uid, None, str(err))
+            return
+        with self._route_to_uid(uid):
+            value = self._stems_token_text(uid, err)
+            if value is not None:
+                self._finish_stems(uid, None, value)
 
     def _stems_card_by_uid(self, uid):
-        _, m = self.msgs.find_uid(uid)
+        _, m = self._stems_message(uid)
         return dict(m.get("card") or {}) if m else None
 
     @Slot(str, str)
     def updateStemsMixState(self, uid, state_json):
         """Persist slider/solo/mute edits from StemsCard into the chat history."""
-        _, m = self.msgs.find_uid(uid)
+        _, m = self._stems_message(uid)
         if not m:
             return
         try:
@@ -5058,85 +5366,98 @@ class Backend(QObject):
     def stopStemPlayback(self):
         self._stem_player.stop()
 
-    @Slot(str, str)
-    def exportStemsMix(self, uid, fmt):
-        c = self._stems_card_by_uid(uid)
-        if not c or not c.get("stems"):
+    def _start_stems_mix(self, uid, c, instruction=None, fmt=""):
+        if self._busy or uid in self._stems_registry():
+            self.errorOccurred.emit("Wait for the current task to finish or stop it before mixing or exporting stems.")
             return
         p = self._plugins.get("stems")
         fmt = (fmt or (p.get("export_format") if p is not None else "wav") or "wav").lower()
-        stems_map = {s["name"]: s["path"] for s in c["stems"] if s.get("path")}
-        plan = dict(c.get("last_plan") or {})
-        stems_cfg = dict(plan.get("stems") or {})
-        for s in c["stems"]:
-            name = s["name"]
-            cur = dict(stems_cfg.get(name) or {})
-            cur.update(
-                gain_db=s.get("gain_db", 0.0),
-                pan=s.get("pan", 0.0),
-                mute=bool(s.get("mute", False)),
-                solo=bool(s.get("solo", False)),
-            )
-            stems_cfg[name] = cur
-        plan["stems"] = stems_cfg
+        stems_map = {st["name"]: st["path"] for st in c["stems"] if st.get("path")}
         out_dir = Path(c.get("out_dir") or (STEMS / uid))
-        stamp = time.strftime("%H%M%S")
-        dest = out_dir / f"mix_{stamp}.{fmt}"
-
-        def _work():
-            try:
-                res = sg.render_mix(stems_map, plan, dest, fmt=fmt, normalize_master=True)
-                res["mode"] = "export"
-                self.worker.stemsMixDone.emit(uid, res)
-            except Exception as exc:
-                self.worker.stemsMixFailed.emit(uid, str(exc))
-
-        threading.Thread(target=_work, daemon=True, name=f"stems-export-{uid}").start()
-
-    @Slot(str, str)
-    def aiMixStems(self, uid, instruction):
-        c = self._stems_card_by_uid(uid)
-        if not c or not c.get("stems"):
-            return
-        p = self._plugins.get("stems")
+        ai = instruction is not None
+        stamp = time.strftime("%H%M%S") + "_" + uuid.uuid4().hex[:6]
+        dest = out_dir / f"{'ai_mix' if ai else 'mix'}_{stamp}.{fmt}"
         mix_model = (p.get("mix_model") if p is not None else None) or sg.DEFAULT_MIX_MODEL
-        fmt = ((p.get("export_format") if p is not None else "wav") or "wav").lower()
-        stems_map = {s["name"]: s["path"] for s in c["stems"] if s.get("path")}
-        out_dir = Path(c.get("out_dir") or (STEMS / uid))
-        stamp = time.strftime("%H%M%S")
-        dest = out_dir / f"ai_mix_{stamp}.{fmt}"
         ollama_url = getattr(self, "_url", None) or sg.OLLAMA_URL
 
-        self._stems_status(uid, f"AI Mix: analyzing stems & asking {mix_model}...", 0.2)
-        c["state"] = "mixing"
-        c["stage"] = f"AI Mix: analyzing stems & asking {mix_model}..."
+        plan = dict(c.get("last_plan") or {})
+        stems_cfg = dict(plan.get("stems") or {})
+        for st in c["stems"]:
+            cur = dict(stems_cfg.get(st["name"]) or {})
+            cur.update(gain_db=st.get("gain_db", 0.0), pan=st.get("pan", 0.0),
+                       mute=bool(st.get("mute", False)), solo=bool(st.get("solo", False)))
+            stems_cfg[st["name"]] = cur
+        plan["stems"] = stems_cfg
+
+        live = self._stems_new_job(uid, "ai_mix" if ai else "export")
+        cancel, token = live["cancel"], live["token"]
+        stage = f"AI Mix: analyzing stems & asking {mix_model}..." if ai else "Exporting mix..."
+        c = dict(c, state="mixing" if ai else "exporting", stage=stage, progress=0.2 if ai else 0.1,
+                 error="", mix_error="", interrupted=False)
         self.msgs.update_uid(uid, card=c)
 
         def _work():
             try:
-                plan = sg.generate_ai_mix_plan(
-                    stems_map,
-                    model=mix_model,
-                    ollama_url=ollama_url,
-                    instruction=instruction or "",
-                )
-                self.worker.stemsProgress.emit(uid, 0.7, "AI Mix: rendering DSP mix...")
-                res = sg.render_mix(stems_map, plan, dest, fmt=fmt, normalize_master=True)
-                res["mode"] = "ai_mix"
-                res["plan"] = plan
+                render_plan = plan
+                if ai:
+                    render_plan = sg.generate_ai_mix_plan(
+                        stems_map, model=mix_model, ollama_url=ollama_url,
+                        instruction=instruction or "", cancel=cancel)
+                if cancel.is_set():
+                    return
+                if ai:
+                    self.worker.stemsProgress.emit(uid, 0.7, token + "\x1f" + "AI Mix: rendering DSP mix...")
+                res = sg.render_mix(stems_map, render_plan, dest, fmt=fmt, normalize_master=True)
+                if not isinstance(res, dict) or not res.get("path") or not Path(res["path"]).is_file():
+                    raise sg.StemsError("The mixer finished without producing an audio file.")
+                res = dict(res, mode="ai_mix" if ai else "export", _stems_token=token)
+                if ai:
+                    res["plan"] = render_plan
+                if cancel.is_set():
+                    Path(res["path"]).unlink(missing_ok=True)
+                    return
                 self.worker.stemsMixDone.emit(uid, res)
             except Exception as exc:
-                self.worker.stemsMixFailed.emit(uid, str(exc))
+                if not cancel.is_set():
+                    self.worker.stemsMixFailed.emit(uid, token + "\x1f" + (str(exc) or exc.__class__.__name__))
 
-        threading.Thread(target=_work, daemon=True, name=f"stems-aimix-{uid}").start()
+        try:
+            threading.Thread(target=_work, daemon=True, name=f"stems-{'aimix' if ai else 'export'}-{uid}").start()
+        except Exception as exc:
+            self._on_stems_mix_failed(uid, token + "\x1f" + f"Could not start mixer: {exc or exc.__class__.__name__}")
+        self._persist()
+
+    @Slot(str, str)
+    def exportStemsMix(self, uid, fmt):
+        c = self._stems_card_by_uid(uid)
+        if c and c.get("stems"):
+            self._start_stems_mix(uid, c, fmt=fmt)
+
+    @Slot(str, str)
+    def aiMixStems(self, uid, instruction):
+        c = self._stems_card_by_uid(uid)
+        if c and c.get("stems"):
+            self._start_stems_mix(uid, c, instruction=instruction or "")
 
     def _on_stems_mix_done(self, uid, res):
         with self._route_to_uid(uid):
-            _, m = self.msgs.find_uid(uid)
+            _, m = self._stems_message(uid)
+            live = self._stems_registry().get(uid)
+            if (self._uid_deleted(uid) or not m or live is None or live["cancel"].is_set()
+                    or live["kind"] not in ("ai_mix", "export")
+                    or res.get("_stems_token") != live["token"]):
+                if live is None or live["cancel"].is_set() or (
+                        res.get("_stems_token") and res.get("_stems_token") != live["token"]):
+                    path = res.get("path") if isinstance(res, dict) else None
+                    if path and res.get("_stems_token"):
+                        try:
+                            Path(path).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                return
             if m:
                 c = dict(m.get("card") or {})
-                c["state"] = "done"
-                c["stage"] = "Done"
+                c.update(state="done", stage="Done", progress=1.0, error="", mix_error="")
                 plan = res.get("plan") or {}
                 if plan.get("stems"):
                     c["last_plan"] = plan
@@ -5180,17 +5501,28 @@ class Backend(QObject):
                 }
                 self.msgs.append({"msgRole": "assistant", "kind": "music", "uid": mix_uid, "card": mcard,
                                   "modelName": mode_label, "content": ""})
+                self._bind_uid(mix_uid)
+            self._stems_release(uid)
             self._persist()
 
     def _on_stems_mix_failed(self, uid, err):
+        if self._uid_deleted(uid):
+            return
         with self._route_to_uid(uid):
-            _, m = self.msgs.find_uid(uid)
+            if "\x1f" not in str(err):
+                self.errorOccurred.emit(f"Stem playback failed: {err}")
+                return
+            err = self._stems_token_text(uid, err)
+            if err is None:
+                return
+            _, m = self._stems_message(uid)
             if m:
                 c = dict(m.get("card") or {})
-                if c.get("state") == "mixing":
-                    c["state"] = "done"
-                    c["stage"] = "Done"
+                if c.get("state") in ("mixing", "exporting"):
+                    c.update(state="done", stage="Done", mix_error=f"Stem mix failed: {err}")
                     self.msgs.update_uid(uid, card=c)
+            self._stems_release(uid)
+            self._persist()
             self.errorOccurred.emit(f"Stem mix failed: {err}")
 
     # ---------- plugins (skills) ----------
