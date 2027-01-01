@@ -16,6 +16,33 @@ Item {
     signal toggleSidebar()
     signal toggleInfo()
     signal settingsRequested()
+    property string highlightUid: ""
+    property int highlightRow: -1
+    function jumpToMessage(uid, row) {
+        if (uid && uid.length > 0) {
+            for (let i = 0; i < list.count; ++i) {
+                const idx = messagesModel.index(i, 0)
+                if (messagesModel.data(idx, 0x0101 + 12) === uid) { row = i; break }
+            }
+        }
+        if (row < 0 || row >= list.count)
+            return
+        view.stick = false
+        list.positionViewAtIndex(row, ListView.Center)
+        list.libraryHighlightUid = uid || ""
+        list.libraryHighlightRow = row
+        highlightTimer.restart()
+    }
+    Timer {
+        id: highlightTimer
+        interval: 2200
+        onTriggered: { list.libraryHighlightUid = ""; list.libraryHighlightRow = -1 }
+    }
+    Connections {
+        target: backend
+        function onLibraryJumpRequested(uid, row) { view.jumpToMessage(uid, row) }
+    }
+
     readonly property string chatTitle: {
         const cs = backend.chats || []
         for (let i = 0; i < cs.length; ++i)
@@ -172,6 +199,15 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 AnimeIconButton {
+                    id: libraryBtn
+                    objectName: "libraryButton"
+                    visible: (backend.currentChatId || "").length > 0
+                    iconSource: (typeof libraryMenuIconPath !== "undefined") ? libraryMenuIconPath : ""
+                    glyphScale: 0.66
+                    text: qsTr("Library")
+                    onClicked: backend.requestLibrary(backend.currentChatId)
+                }
+                AnimeIconButton {
                     id: modelBtn
                     objectName: "modelMenuButton"
                     visible: (backend.currentModel || "").length > 0 || backend.models.length > 0
@@ -210,6 +246,8 @@ Item {
                 ListView {
                     id: list
                     model: messagesModel
+                    property string libraryHighlightUid: ""
+                    property int libraryHighlightRow: -1
                     spacing: Kirigami.Units.largeSpacing
                     topMargin: Kirigami.Units.largeSpacing * 2
                     bottomMargin: Kirigami.Units.largeSpacing * 2
@@ -480,6 +518,14 @@ Item {
                                 contentItem: ColumnLayout {
                                     id: menuCol
                                     spacing: 2
+                                    AttachMenuItem {
+                                        objectName: "libraryMenuItem"
+                                        text: qsTr("Library")
+                                        iconSource: (typeof libraryMenuIconPath !== "undefined") ? libraryMenuIconPath : ""
+                                        enabled: (backend.currentChatId || "").length > 0
+                                        opacity: enabled ? 1 : 0.45
+                                        onClicked: { attachMenu.close(); backend.requestLibrary(backend.currentChatId) }
+                                    }
                                     AttachMenuItem {
                                         objectName: "attachFileItem"
                                         text: qsTr("Attach file…")

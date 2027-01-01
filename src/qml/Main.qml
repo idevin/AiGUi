@@ -94,6 +94,14 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    LibraryPanel {
+        id: libraryPanel
+    }
+    Connections {
+        target: backend
+        function onLibraryOpenRequested(cid) { libraryPanel.openFor(cid) }
+    }
+
     DeleteChatDialog {
         id: deleteChatDialog
         onConfirmed: (cid) => backend.stageDeleteChat(cid)

@@ -38,6 +38,24 @@ Item {
     width: ListView.view.width
     implicitHeight: body.implicitHeight
 
+    // Briefly highlighted after "Jump to message" from the chat Library.
+    readonly property bool libraryHighlighted: ListView.view !== null
+        && ((msg.uid.length > 0 && ListView.view.libraryHighlightUid === msg.uid)
+            || (ListView.view.libraryHighlightRow === msg.index && ListView.view.libraryHighlightRow >= 0))
+    Rectangle {
+        anchors.fill: parent
+        anchors.leftMargin: 4
+        anchors.rightMargin: 4
+        radius: 18
+        color: Theme.accentSoft
+        border.width: 1
+        border.color: Theme.accent
+        visible: opacity > 0
+        opacity: msg.libraryHighlighted ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 350 } }
+        z: -1
+    }
+
     // Small anime-style Retry button left of a user message, vertically centered, only when nothing is running.
     AnimeIconButton {
         id: retryBeside

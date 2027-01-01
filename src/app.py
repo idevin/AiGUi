@@ -30,6 +30,7 @@ import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
 import music_gen as mg  # noqa: E402
 import stems_gen as sg  # noqa: E402
+import library  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
 import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
@@ -123,6 +124,10 @@ RETRY_ICON = next((p for p in (
     HERE / "icons" / "retry-anime.svg",
     HERE.parent / "data" / "icons" / "retry-anime.svg",
 ) if p.exists()), HERE.parent / "data" / "icons" / "retry-anime.svg")
+LIBRARY_MENU_ICON = next((p for p in (
+    HERE / "icons" / "menu-library.svg",
+    HERE.parent / "data" / "icons" / "menu-library.svg",
+) if p.exists()), HERE.parent / "data" / "icons" / "menu-library.svg")
 ARCHIVE_MENU_ICON = next((p for p in (
     HERE / "icons" / "menu-archive.svg",
     HERE.parent / "data" / "icons" / "menu-archive.svg",
@@ -389,6 +394,7 @@ def bind_qml_context(engine, backend, msgs):
     ctx.setContextProperty("projectBotIconPath", QUrl.fromLocalFile(str(PROJECT_BOT_ICON)))
     ctx.setContextProperty("retryIconPath", QUrl.fromLocalFile(str(RETRY_ICON)))
     ctx.setContextProperty("enhanceIconPath", QUrl.fromLocalFile(str(ENHANCE_ICON)))
+    ctx.setContextProperty("libraryMenuIconPath", QUrl.fromLocalFile(str(LIBRARY_MENU_ICON)))
     ctx.setContextProperty("archiveMenuIconPath", QUrl.fromLocalFile(str(ARCHIVE_MENU_ICON)))
     ctx.setContextProperty("unarchiveMenuIconPath", QUrl.fromLocalFile(str(UNARCHIVE_MENU_ICON)))
     ctx.setContextProperty("deleteMenuIconPath", QUrl.fromLocalFile(str(DELETE_MENU_ICON)))
@@ -447,6 +453,8 @@ class Worker(QObject):
     indexDone = Signal(str, object)
     indexFailed = Signal(str, str)
     topicDone = Signal(str, str)  # chat id, generated topic ("" on failure)
+    libraryDone = Signal(int, str, object)  # token, chat id, library dict
+    libraryExtracted = Signal(str, str)  # video path, audio path or error
 
 
 FENCE = re.compile(r"```([^\n`]*)\n(.*?)(?:\n?```|\Z)", re.S)
@@ -969,6 +977,7 @@ class Backend(QObject):
         self._stems_playing = ""
         self._stems_downloader = sg.Downloader(on_change=lambda snap: self.worker.stemsDownload.emit(snap))
         self._stem_player = sg.StemPlayer(on_change=lambda key: self.worker.stemsPlayingSignal.emit(key))
+        self._library_init()
         self._video_cancel = None
         self.worker.enhanceDone.connect(self._on_enhance_done)
         self.worker.editEnhanceDone.connect(self._on_edit_enhance_done)
@@ -5531,6 +5540,293 @@ class Backend(QObject):
             self._stems_release(uid)
             self._persist()
             self.errorOccurred.emit(f"Stem mix failed: {err}")
+
+    # ---------- chat Library ----------
+    libraryChanged = Signal()
+    libraryOpenRequested = Signal(str)          # chat id whose Library should be shown
+    libraryJumpRequested = Signal(str, int)     # uid, row of the message to scroll to
+    libraryExtractDone = Signal(str, str)       # video path, extracted audio path
+
+    def _library_init(self):
+        self._library = {"chatId": "", "title": "", "items": [], "count": 0, "totalSize": 0, "totalSizeText": ""}
+        self._library_token = 0
+        self._library_open_cid = ""
+        self.worker.libraryDone.connect(self._on_library_done)
+        self.worker.libraryExtracted.connect(self._on_library_extracted)
+
+    def _get_library(self):
+        return self._library
+    library = Property("QVariantMap", _get_library, notify=libraryChanged)
+
+    def _library_source(self, cid):
+        """(chat dict, in-memory messages or None) for chat cid, visible, parked or on disk."""
+        cid = str(cid or "")
+        if self._chat and self._chat.get("id") == cid and self.msgs._route is None:
+            return self._chat, list(self.msgs._view_items)
+        if cid in self._bg:
+            sess = self._bg[cid]
+            return sess["chat"], list(sess.get("items") or [])
+        try:
+            return json.loads((CHATS / f"{cid}.json").read_text()), None
+        except Exception:
+            return None, None
+
+    @Slot(str)
+    def requestLibrary(self, cid):
+        """Ask the UI to open the Library of a chat (from the sidebar chat menu)."""
+        cid = str(cid or "") or self._visible_cid()
+        if cid:
+            self.libraryOpenRequested.emit(cid)
+
+    @Slot(str)
+    def loadLibrary(self, cid):
+        """Build the Library of chat cid in a background thread; libraryChanged fires when ready."""
+        cid = str(cid or "") or self._visible_cid()
+        self._library_open_cid = cid
+        self._library_token += 1
+        token = self._library_token
+        chat, items = self._library_source(cid)
+        chat = dict(chat or {"id": cid})
+        thumbs = DATA / "thumbs"
+
+        def _work():
+            try:
+                lib = library.collect(chat, items, thumbs_dir=thumbs, make_thumbs=True)
+            except Exception as exc:
+                lib = {"chatId": cid, "title": chat.get("title") or "", "items": [], "count": 0,
+                       "totalSize": 0, "totalSizeText": "", "error": str(exc)}
+            self.worker.libraryDone.emit(token, cid, lib)
+
+        threading.Thread(target=_work, daemon=True, name="library-index").start()
+
+    def _on_library_done(self, token, cid, lib):
+        if token != self._library_token or cid != self._library_open_cid:
+            return
+        self._library = lib
+        self.libraryChanged.emit()
+
+    @Slot()
+    def refreshLibrary(self):
+        if self._library_open_cid:
+            self.loadLibrary(self._library_open_cid)
+
+    def _library_item(self, path):
+        p = library.norm_path(path)
+        for it in self._library.get("items") or []:
+            if it.get("path") == p:
+                return it
+        return None
+
+    def _library_ensure_chat(self, cid):
+        """Make chat cid the visible chat (Library actions attach to its composer)."""
+        cid = str(cid or "")
+        if cid and cid != self._visible_cid():
+            self.openChat(cid)
+        return not cid or cid == self._visible_cid()
+
+    @Slot(str, result=bool)
+    def libraryOpen(self, path):
+        return self.openFile(library.norm_path(path))
+
+    @Slot(str, result=bool)
+    def libraryShowInFolder(self, path):
+        p = Path(library.norm_path(path))
+        folder = p if p.is_dir() else p.parent
+        if not folder.is_dir():
+            self.errorOccurred.emit("Folder not found")
+            return False
+        return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+
+    @Slot(str)
+    def libraryCopyPath(self, path):
+        QGuiApplication.clipboard().setText(library.norm_path(path))
+        self.noticeOccurred.emit("Path copied")
+
+    @Slot(str, str, result=bool)
+    def libraryJump(self, cid, path):
+        it = self._library_item(path)
+        if not it:
+            return False
+        if not self._library_ensure_chat(cid):
+            return False
+        uid = it.get("uid") or ""
+        row = self.msgs.row_of(uid) if uid else -1
+        if row < 0:
+            row = int(it.get("row", -1))
+        if row < 0 or row >= len(self.msgs._view_items):
+            self.errorOccurred.emit("The message for this file is no longer in the chat")
+            return False
+        self.libraryJumpRequested.emit(uid, row)
+        return True
+
+    def _library_edit_chat(self, cid, fn):
+        """Apply fn(chat, items_or_None) to chat cid wherever it lives, then save it."""
+        cid = str(cid or "")
+        if self._chat and self._chat.get("id") == cid and self.msgs._route is None:
+            fn(self._chat, self.msgs)
+            self._persist()
+            return True
+        if cid in self._bg:
+            with self._route_to(cid):
+                fn(self._chat, self.msgs)
+                self._persist()
+            return True
+        path = CHATS / f"{cid}.json"
+        try:
+            data = json.loads(path.read_text())
+        except Exception as e:
+            self.errorOccurred.emit(f"Could not update the chat: {e}")
+            return False
+        fn(data, None)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        tmp.replace(path)
+        self._load_index()
+        return True
+
+    @Slot(str, str, result=bool)
+    def libraryRemove(self, cid, path):
+        """Remove a file from the chat Library (and detach attachment cards). The file stays on disk."""
+        p = library.norm_path(path)
+        it = self._library_item(p)
+        refs = list((it or {}).get("refs") or [])
+
+        def _apply(chat, model):
+            removed = list(chat.get("libraryRemoved") or [])
+            if p not in removed:
+                removed.append(p)
+            chat["libraryRemoved"] = removed
+            if model is None:
+                msgs = chat.get("messages") or []
+                drop = []
+                for ref in refs:
+                    if ref.get("kind") == "card":
+                        for i, m in enumerate(msgs):
+                            if (ref.get("uid") and m.get("uid") == ref.get("uid")) or (
+                                    not ref.get("uid") and i == ref.get("row")):
+                                if (m.get("kind") in ("file", "audio", "folder")) and i not in drop:
+                                    drop.append(i)
+                    elif ref.get("kind") == "stem":
+                        for m in msgs:
+                            if m.get("kind") == "stems" and m.get("uid") == ref.get("uid"):
+                                c = dict(m.get("card") or {})
+                                c["stems"] = [s for s in (c.get("stems") or []) if s.get("name") != ref.get("stem")]
+                                m["card"] = c
+                for i in sorted(drop, reverse=True):
+                    del msgs[i]
+                chat["messages"] = msgs
+                return
+            drop_uids = []
+            for ref in refs:
+                if ref.get("kind") == "card":
+                    i = model.row_of(ref.get("uid")) if ref.get("uid") else int(ref.get("row", -1))
+                    if 0 <= i < len(model.items) and model.items[i].get("kind") in ("file", "audio", "folder"):
+                        drop_uids.append(i)
+                elif ref.get("kind") == "stem":
+                    i = model.row_of(ref.get("uid")) if ref.get("uid") else -1
+                    if i >= 0:
+                        c = dict(model.items[i].get("card") or {})
+                        c["stems"] = [s for s in (c.get("stems") or []) if s.get("name") != ref.get("stem")]
+                        if ref.get("uid"):
+                            model.update_uid(ref["uid"], card=c)
+                        else:
+                            model.items[i]["card"] = c
+            for i in sorted(set(drop_uids), reverse=True):
+                m = model.items[i]
+                if m.get("uid"):
+                    self._removed_attachments.add(m["uid"])
+                model.remove_row(i)
+
+        ok = self._library_edit_chat(cid, _apply)
+        if ok:
+            self.loadLibrary(cid)
+        return ok
+
+    @Slot(str, str, result=bool)
+    def libraryDeleteFile(self, cid, path):
+        """Delete a file from disk (after explicit confirmation in the UI) and drop it from the Library."""
+        p = Path(library.norm_path(path))
+        if p.is_dir():
+            self.errorOccurred.emit("Folders are not deleted from the Library")
+            return False
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError as e:
+            self.errorOccurred.emit(f"Could not delete the file: {e}")
+            return False
+        self.libraryRemove(cid, str(p))
+        self.noticeOccurred.emit(f"Deleted {p.name}")
+        return True
+
+    @Slot(str, str, str, result=bool)
+    def libraryStage(self, cid, path, prompt):
+        """Stage a Library file in the chat composer and optionally prefill the prompt."""
+        p = library.norm_path(path)
+        if not os.path.exists(p):
+            self.errorOccurred.emit("File not found")
+            return False
+        if not self._library_ensure_chat(cid):
+            return False
+        ok = self.stagePath(p)
+        prompt = str(prompt or "")
+        if ok and prompt:
+            self._composer_drafts[self._visible_cid()] = prompt
+            self.composerDraftChanged.emit()
+        return ok
+
+    @Slot(str, result=bool)
+    def libraryPlay(self, path):
+        """Play/pause an audio file with the local ffplay preview player."""
+        p = library.norm_path(path)
+        if not os.path.isfile(p):
+            self.errorOccurred.emit("File not found")
+            return False
+        try:
+            self._stem_player.play("library:" + p, p)
+        except Exception as exc:
+            self.errorOccurred.emit(str(exc))
+            return False
+        return True
+
+    @Slot(result=str)
+    def libraryPlaying(self):
+        key = getattr(self._stem_player, "playing_key", "") or ""
+        return key[len("library:"):] if key.startswith("library:") else ""
+
+    @Slot(str)
+    def libraryExtractAudio(self, path):
+        p = library.norm_path(path)
+        if not os.path.isfile(p):
+            self.errorOccurred.emit("File not found")
+            return
+
+        def _work():
+            try:
+                out = library.extract_audio(p, DATA / "library")
+                self.worker.libraryExtracted.emit(p, out)
+            except Exception as exc:
+                self.worker.libraryExtracted.emit(p, "\x1f" + (str(exc) or "Could not extract audio"))
+
+        threading.Thread(target=_work, daemon=True, name="library-extract-audio").start()
+
+    def _on_library_extracted(self, src, out):
+        if out.startswith("\x1f"):
+            self.errorOccurred.emit(f"Could not extract audio: {out[1:]}")
+            self.libraryExtractDone.emit(src, "")
+            return
+        cid = self._library_open_cid
+        self._library_ensure_chat(cid)
+        self.stagePath(out)
+        self._composer_drafts[self._visible_cid()] = "Analyze this audio"
+        self.composerDraftChanged.emit()
+        self.noticeOccurred.emit(f"Audio extracted: {Path(out).name}")
+        self.libraryExtractDone.emit(src, out)
+        self.loadLibrary(cid)
+
+    @Slot(str, result=str)
+    def libraryTextPreview(self, path):
+        return library.text_preview(library.norm_path(path))
 
     # ---------- plugins (skills) ----------
     def _get_plugins(self):

@@ -330,6 +330,38 @@ Rectangle {
                                     bottomPadding: 6
                                     background: Panel { kind: "menu"; implicitWidth: 190 }
                                     QQC2.MenuItem {
+                                        id: libraryItem
+                                        leftPadding: 10
+                                        rightPadding: 12
+                                        objectName: "chatLibraryItem"
+                                        text: qsTr("Library")
+                                        hoverEnabled: true
+                                        background: Rectangle {
+                                            radius: 8
+                                            color: libraryItem.down ? Qt.rgba(0.776, 0.180, 0.227, 0.58)
+                                                 : libraryItem.hovered ? Theme.popupHover : "transparent"
+                                        }
+                                        contentItem: RowLayout {
+                                            spacing: 12
+                                            Image {
+                                                Layout.preferredWidth: 22
+                                                Layout.preferredHeight: 22
+                                                source: (typeof libraryMenuIconPath !== "undefined") ? libraryMenuIconPath : ""
+                                                sourceSize.width: 48
+                                                sourceSize.height: 48
+                                                fillMode: Image.PreserveAspectFit
+                                                smooth: true
+                                            }
+                                            QQC2.Label {
+                                                text: libraryItem.text
+                                                color: Theme.popupText
+                                                Layout.fillWidth: true
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                        }
+                                        onTriggered: backend.requestLibrary(del.modelData.id)
+                                    }
+                                    QQC2.MenuItem {
                                         id: archiveItem
                                         leftPadding: 10
                                         rightPadding: 12
