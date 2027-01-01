@@ -360,7 +360,7 @@ class ChainTests(unittest.TestCase):
     def test_duration_choices(self):
         self.assertEqual(vg.DURATIONS, ("2", "3", "5", "10", "15", "30"))
         choices = next(s for s in pv.VideoPlugin.settings if s["key"] == "duration")["choices"]
-        self.assertEqual([c["label"] for c in choices], ["2 s", "3 s", "5 s", "10 s", "15 s", "30 s"])
+        self.assertEqual([c["label"] for c in choices], ["Match request (Auto)", "2 s", "3 s", "5 s", "10 s", "15 s", "30 s"])
 
     def test_plan_segments(self):
         self.assertEqual(vg.plan_segments(3), [3.0])

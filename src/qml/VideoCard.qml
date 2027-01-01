@@ -102,10 +102,12 @@ Rectangle {
                     text: card.failed ? qsTr("Video generation failed")
                         : card.stopped ? qsTr("Stopped")
                         : card.done ? [card.info.modeLabel || "", card.info.label || "",
+                                       card.info.scenes > 0 ? qsTr("%1 scenes").arg(card.info.scenes) : "",
                                        card.info.style && card.info.mode !== "edit" ? card.info.style : "",
                                        (card.info.width && card.info.height) ? (card.info.width + "×" + card.info.height) : "",
                                        card.durationText(card.info.duration),
-                                       (card.info.elapsed_s > 0) ? qsTr("%1 s").arg(Number(card.info.elapsed_s).toFixed(0)) : ""
+                                       (card.info.elapsed_s > 0) ? qsTr("%1 s").arg(Number(card.info.elapsed_s).toFixed(0)) : "",
+                                       card.info.durationNote || ""
                                       ].filter(x => x).join(" · ")
                         : (card.info.stage || qsTr("Generating video…"))
                     font: Theme.smallFont
@@ -249,6 +251,46 @@ Rectangle {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: backend.openFile(card.info.path)
+            }
+        }
+
+        ColumnLayout {
+            id: scenarioInfo
+            visible: !!(card.info.scenario) && !card.failed
+            Layout.fillWidth: true
+            spacing: 2
+            property bool expanded: false
+            QQC2.Label {
+                color: Kirigami.Theme.textColor
+                objectName: "videoScenarioToggle"
+                text: (scenarioInfo.expanded ? "▾ " : "▸ ") + qsTr("Scenario")
+                font: Theme.smallFont
+                opacity: 0.65
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: scenarioInfo.expanded = !scenarioInfo.expanded
+                }
+            }
+            TextEdit {
+                objectName: "videoScenarioText"
+                color: Kirigami.Theme.textColor
+                visible: scenarioInfo.expanded
+                text: card.info.scenario || ""
+                font: Theme.smallFont
+                opacity: 0.8
+                wrapMode: TextEdit.Wrap
+                Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                padding: 0
+                textFormat: TextEdit.PlainText
+                selectionColor: Theme.accent
+                selectedTextColor: "#ffffff"
+                HoverHandler { cursorShape: Qt.IBeamCursor }
             }
         }
 

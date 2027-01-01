@@ -32,6 +32,7 @@ import project_index as pidx  # noqa: E402
 import doc_reader  # noqa: E402
 import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
+import video_long as vl  # noqa: E402
 import music_gen as mg  # noqa: E402
 import stems_gen as sg  # noqa: E402
 import library  # noqa: E402
@@ -442,6 +443,7 @@ class Worker(QObject):
     videoProgress = Signal(str, float, str)
     videoDone = Signal(str, object)
     videoFailed = Signal(str, str)
+    videoScenario = Signal(str, str, bool)
     videoDownload = Signal(object)
     musicProgress = Signal(str, float, str)
     musicDone = Signal(str, object)
@@ -966,6 +968,7 @@ class Backend(QObject):
         self.worker.videoProgress.connect(self._on_video_progress)
         self.worker.videoDone.connect(self._on_video_done)
         self.worker.videoFailed.connect(self._on_video_failed)
+        self.worker.videoScenario.connect(self._on_video_scenario)
         self.worker.videoDownload.connect(self._on_video_download)
         self.worker.musicProgress.connect(self._on_music_progress)
         self.worker.musicDone.connect(self._on_music_done)
@@ -4462,15 +4465,15 @@ class Backend(QObject):
         # No Style setting any more: the style comes only from the prompt text (and the prompt enhancer).
         # A stale "style" left in saved settings is ignored.
         style = plug_video.detect_style(text) or "default"
-        seconds = float(p.get("duration") or 3)
-        asked = plug_video.parse_duration(text)
-        if asked and not plug_video.is_edit_request(text, bool(videos)):
-            seconds = asked
+        import video_long as vl
+        seconds, duration_note = vl.resolve_duration(
+            text, p.get("duration"), is_edit=plug_video.is_edit_request(text, bool(videos)))
         try:
             strength = float(p.get("strength") or 0.6)
         except (TypeError, ValueError):
             strength = 0.6
         job = {"model": model, "style": style, "seconds": seconds, "strength": strength,
+               "durationNote": duration_note, "request": text,
                "enhance": bool(p.get("enhance")) if p.get("enhance") is not None else True,
                "chat_model": self._current_model,
                "prompt": plug_video.clean_prompt(text), "image": ref_image,
@@ -4514,7 +4517,8 @@ class Backend(QObject):
                 "style": (vg.STYLES.get(job["style"]) or {}).get("label", ""),
                 "width": 0, "height": 0, "duration": 0, "state": "generating", "progress": 0.0,
                 "stage": "Starting…", "error": "", "elapsed_s": 0,
-                "originalPrompt": job["prompt"], "enhancedPrompt": "", "enhanced": False}
+                "originalPrompt": job["prompt"], "enhancedPrompt": "", "enhanced": False,
+                "durationNote": job.get("durationNote") or "", "scenario": "", "targetSeconds": job["seconds"]}
         self.msgs.append({"msgRole": "assistant", "kind": "video", "card": card, "uid": uid,
                           "msgText": "", "segments": [], "isNew": True, "modelName": card["label"]})
         self._persist()
@@ -4533,6 +4537,41 @@ class Backend(QObject):
                                     f"({vg.fmt_mb(snap.get('done'))} / {vg.fmt_mb(snap.get('total'))})…")
             return
         self._run_video_job(job)
+
+    def _render_long_video(self, job, dest, cancel, prog, visual_enabled, visual_vram):
+        """Videos longer than 30 s: scenario from the chat model, chained scenes, exact length."""
+        uid = job["uid"]
+        used, enhanced = job["prompt"], False
+        chat_model = job.get("chat_model") or ""
+
+        def free_for_llm():
+            if chat_model:
+                try:
+                    vision.free_for_chat(chat_model, OLLAMA, ig.DEFAULT_URL, cancel=cancel)
+                except vision.Cancelled:
+                    raise vg.VideoCancelled("cancelled")
+
+        if job.get("enhance") and chat_model:
+            prog(0.0, "Enhancing the prompt…")
+            visual = {}
+            if visual_enabled and job.get("image") and job["kind"] == "i2v":
+                visual["reference"] = [{"type": "image", "path": job["image"], "name": Path(job["image"]).name}]
+            if visual_vram:
+                free_for_llm()
+            used, enhanced = vg.enhance_prompt(job["prompt"], job["style"], chat_model, mode=job["kind"],
+                                               cancel=cancel, context=job.get("context") or "", **visual)
+
+        def on_scenario(text, written):
+            self.worker.videoScenario.emit(uid, text, bool(written))
+
+        work = Path(dest).parent / f"{Path(dest).stem}_scenes"
+        res = vl.render_long(used, dest, float(job["seconds"]), model_id=job["model"], style=job["style"],
+                             mode=job["kind"], image_path=job["image"], strength=job["strength"],
+                             on_progress=prog, cancel=cancel, work_dir=work, on_scenario=on_scenario,
+                             user_request=job.get("request") or job["prompt"], chat_model=chat_model,
+                             context=job.get("context") or "", free_for_llm=free_for_llm)
+        res["_used"], res["_enhanced"] = used, enhanced
+        return res
 
     def _run_video_job(self, job):
         uid, dest, cancel = job["uid"], Path(job["dest"]), self._video_cancel
@@ -4553,6 +4592,9 @@ class Backend(QObject):
                                   cancel=cancel, on_progress=prog,
                                   extra_videos=job.get("extra_videos") or [], audio_path=job.get("audio") or "")
                     res = {"path": str(dest), **vg.probe(dest)}
+                elif job["kind"] in ("t2v", "i2v") and float(job["seconds"]) > vl.LONG_THRESHOLD:
+                    res = self._render_long_video(job, dest, cancel, prog, visual_enabled, visual_vram)
+                    used, enhanced = res.pop("_used"), res.pop("_enhanced")
                 else:
                     used = job["prompt"]
                     enhanced = False
@@ -4613,6 +4655,22 @@ class Backend(QObject):
             c.update(progress=frac, stage=stage)
             self.msgs.update_uid(uid, card=c)
 
+    def _on_video_scenario(self, uid, text, written):
+        if self._uid_deleted(uid):
+            return
+        owner = self._owner_of_uid(uid)
+        if owner:
+            with self._route_to(owner):
+                return self._on_video_scenario_here(uid, text, written)
+        return self._on_video_scenario_here(uid, text, written)
+
+    def _on_video_scenario_here(self, uid, text, written):
+        i, c = self._card(uid)
+        if c is not None:
+            c.update(scenario=text, scenarioWritten=bool(written))
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+
     def _finish_video(self, uid, res, err):
         if self._uid_deleted(uid):
             return
@@ -4645,6 +4703,9 @@ class Backend(QObject):
                 c.update(state="error", stage="Failed", error=err or "video generation failed")
             if res is not None and res.get("partial"):
                 c.update(modeLabel="Stopped · partial clip")
+            if res is not None and res.get("scenario"):
+                c.update(scenario=res.get("scenario") or "", scenes=int(res.get("scenes") or 0),
+                         scenarioWritten=bool(res.get("scenarioWritten")))
             self.msgs.update_uid(uid, card=c)
             self._persist()
 

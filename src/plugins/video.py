@@ -392,12 +392,8 @@ def clean_prompt(text):
 
 def parse_duration(text):
     """Explicit clip length from the chat text ("10 секунд", "15s", "30 sec"), or 0 if none is given."""
-    t = (text or "").lower()
-    found = re.findall(r"(?<![\d.,:])(\d+)\s*(?:s\b|sec\b|secs\b|seconds?\b|сек\w*|с\b)", t)
-    vals = [int(v) for v in found if 1 <= int(v) <= 30]
-    if len(set(vals)) != 1:
-        return 0.0
-    return float(vals[0])
+    import video_long as vl
+    return vl.parse_requested_duration(text)
 
 
 def detect_style(text):
@@ -427,7 +423,12 @@ class VideoPlugin(Plugin):
         {"key": "model", "label": "Model", "type": "choice", "default": vg.DEFAULT_MODEL,
          "choices": [{"value": k, "label": v["label"]} for k, v in vg.MODELS.items()]},
         {"key": "duration", "label": "Duration", "type": "choice", "default": "3",
-         "choices": [{"value": d, "label": f"{d} s"} for d in vg.DURATIONS]},
+         "choices": [{"value": "auto", "label": "Match request (Auto)"}]
+                             + [{"value": d, "label": f"{d} s"} for d in vg.DURATIONS],
+         "help": "Match request uses the length written in your message (for example 5 minutes) and 3 s "
+                 "when none is given. A length written in the message always overrides this setting. "
+                 "Videos longer than 30 s are made of scenes from a scenario written by the chat model, "
+                 "up to 10 minutes."},
         {"key": "strength", "label": "Video restyle strength", "type": "choice", "default": "0.45",
          "choices": [{"value": "0.25", "label": "Very light (0.25)"}, {"value": "0.35", "label": "Light (0.35)"},
                      {"value": "0.45", "label": "Gentle (0.45)"}, {"value": "0.55", "label": "Medium (0.55)"},
