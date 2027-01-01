@@ -4747,7 +4747,7 @@ class Backend(QObject):
         try:
             seconds = float(p.get("duration") or 30)
         except (TypeError, ValueError):
-            seconds = 30.0
+            seconds = 30.0  # "match" (default): 30 s for text-to-music, source length for a remix
         m = re.search(r"(\d+)\s*(?:s\b|sec\w*|seconds?\b|сек\w*|с\b)", text.lower())
         if m and 5 <= int(m.group(1)) <= 240 and not audio:
             seconds = float(m.group(1))
@@ -4918,6 +4918,8 @@ class Backend(QObject):
                          effects=res.get("effects") or c.get("effects", ""),
                          format=res.get("format") or c.get("format", "mp3"),
                          duration=res.get("duration") or 0, elapsed_s=res.get("elapsed_s") or 0)
+                if res.get("length_note"):
+                    c["modeLabel"] = (c.get("modeLabel") or "Remix") + " · " + res["length_note"]
             elif err == "stopped":
                 c.update(state="stopped", stage="Stopped", error="")
             else:

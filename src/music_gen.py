@@ -693,7 +693,7 @@ def _wait_audio(base, prompt_id, client_id, steps, on_progress, cancel, timeout=
     raise MusicError("Timed out waiting for ComfyUI")
 
 
-def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=30, mode="t2m", audio_path="",
+def _generate_once(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=30, mode="t2m", audio_path="",
              strength=0.55, lyrics="", language="en", bpm=120, fmt="mp3", seed=None, base=COMFY_URL,
              on_progress=None, cancel=None):
     info = model_info(model_id)
@@ -954,3 +954,157 @@ def apply_effects(src, dest, ops, fmt=None, cancel=None, on_progress=None):
     if on_progress:
         on_progress(0.95, "Saving")
     return {"path": str(dest), "format": fmt, "effects": effects_label(ops), **probe_audio(dest)}
+
+
+# ------------------------------------------------------------------ remix length = source length
+MATCH_OVERLAP_S = 2.0
+
+
+def _pcm(path, sr=44100):
+    import numpy as np
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "2", "-ar", str(sr), "-f", "f32le", "-"],
+                       capture_output=True, timeout=600)
+    if p.returncode != 0:
+        raise MusicError(f"Could not decode {Path(path).name}")
+    return np.frombuffer(p.stdout, dtype=np.float32).reshape(-1, 2).astype(np.float64)
+
+
+def pcm_frames(path, sr=44100):
+    return int(len(_pcm(path, sr)))
+
+
+def _write_pcm(path, x, sr, fmt):
+    import numpy as np
+    path = Path(path)
+    codec = {"wav": ["-c:a", "pcm_s16le"], "mp3": ["-c:a", "libmp3lame", "-q:a", "2"]}.get(fmt, ["-c:a", "pcm_s16le"])
+    pcm = np.ascontiguousarray(np.clip(x, -1.0, 1.0), dtype=np.float32)
+    p = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(sr), "-ac", "2", "-i", "-", *codec, str(path)],
+                       input=pcm.tobytes(), capture_output=True, timeout=600)
+    if p.returncode != 0:
+        raise MusicError("Could not write the remix output")
+
+
+def _fit(x, n):
+    import numpy as np
+    if len(x) > n:
+        return x[:n]
+    if len(x) < n:
+        return np.pad(x, ((0, n - len(x)), (0, 0)))
+    return x
+
+
+def plan_remix_segments(total_s, max_seg_s, overlap_s=MATCH_OVERLAP_S):
+    """[(start, end)] covering total_s with segments <= max_seg_s that overlap by overlap_s."""
+    total_s = float(total_s)
+    max_seg_s = float(max_seg_s)
+    overlap_s = max(0.0, min(float(overlap_s), max_seg_s / 2))
+    if total_s <= max_seg_s + 1e-6:
+        return [(0.0, total_s)]
+    segs, start = [], 0.0
+    step = max_seg_s - overlap_s
+    while True:
+        end = min(total_s, start + max_seg_s)
+        segs.append((round(start, 6), round(end, 6)))
+        if end >= total_s - 1e-9:
+            return segs
+        start += step
+        if 0 < total_s - start < overlap_s + 1.0:
+            start = max(0.0, total_s - max_seg_s)
+
+
+def _stitch(chunks, offsets, target, sr, overlap_s=MATCH_OVERLAP_S):
+    """Place chunks at their source offsets (samples) with linear crossfades in the overlaps."""
+    import numpy as np
+    out = np.zeros((target, 2))
+    filled = 0
+    for x, off in zip(chunks, offsets):
+        end = min(target, off + len(x))
+        if end <= off:
+            continue
+        x = x[:end - off]
+        if off >= filled:
+            out[off:end] = x
+        else:
+            k = min(filled - off, len(x))
+            ramp = np.linspace(0.0, 1.0, k)[:, None]
+            out[off:off + k] = out[off:off + k] * (1 - ramp) + x[:k] * ramp
+            if len(x) > k:
+                out[off + k:end] = x[k:]
+        filled = max(filled, end)
+    return out
+
+
+def _cut_segment(src, start_s, dur_s, dest, cancel=None):
+    _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{start_s:.6f}", "-t", f"{dur_s:.6f}", "-i", str(src),
+          "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)], cancel)
+
+
+def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=30, mode="t2m", audio_path="",
+             strength=0.55, lyrics="", language="en", bpm=120, fmt="mp3", seed=None, base=COMFY_URL,
+             on_progress=None, cancel=None):
+    """Generate music. A remix of an attached track always gets exactly the source track length:
+    ACE-Step renders the full length directly (up to its limit); longer sources, and Stable Audio
+    Open (47 s max), are remixed in overlapping segments conditioned on the matching source
+    segment with one shared seed, then crossfaded and fitted to the exact source frame count."""
+    if mode != "remix" or not audio_path:
+        return _generate_once(prompt, dest, model_id=model_id, style=style, seconds=seconds, mode=mode,
+                              audio_path=audio_path, strength=strength, lyrics=lyrics, language=language,
+                              bpm=bpm, fmt=fmt, seed=seed, base=base, on_progress=on_progress, cancel=cancel)
+    import tempfile
+    info = model_info(model_id)
+    sr = 44100
+    fmt = fmt if fmt in FORMATS else "mp3"
+    dest = Path(dest).with_suffix("." + fmt)
+    target = pcm_frames(audio_path, sr)
+    if target <= 0:
+        raise MusicError("The attached track is empty")
+    total_s = target / sr
+    if seed is None:
+        seed = random.randint(0, 2**31 - 1)
+    limit = float(info["max_seconds"])
+    segs = plan_remix_segments(total_s, limit)
+    t0 = time.time()
+    chunks, offsets = [], []
+    with tempfile.TemporaryDirectory(prefix="aigui-remix-") as td:
+        for i, (a, b) in enumerate(segs):
+            if cancel is not None and cancel.is_set():
+                raise MusicCancelled("cancelled")
+            seg_src = str(audio_path)
+            if len(segs) > 1:
+                seg_src = str(Path(td) / f"src_{i:02d}.wav")
+                _cut_segment(audio_path, a, b - a, seg_src, cancel)
+            part = Path(td) / f"part_{i:02d}.wav"
+
+            def prog(f, stage, i=i):
+                if on_progress:
+                    if len(segs) > 1:
+                        on_progress((i + float(f)) / len(segs) * 0.92,
+                                    f"Remix segment {i + 1}/{len(segs)} · {stage}")
+                    else:
+                        on_progress(float(f) * 0.92, stage)
+            res = _generate_once(prompt, part, model_id=model_id, style=style, seconds=max(5.0, b - a),
+                                 mode="remix", audio_path=seg_src, strength=strength, lyrics=lyrics,
+                                 language=language, bpm=bpm, fmt="wav", seed=seed, base=base,
+                                 on_progress=prog, cancel=cancel)
+            x = _pcm(res["path"], sr)
+            seg_frames = int(round(b * sr)) - int(round(a * sr))
+            if len(segs) > 1 and len(x) > seg_frames + sr // 2:
+                x = x[:seg_frames]
+            chunks.append(x)
+            offsets.append(int(round(a * sr)))
+    if on_progress:
+        on_progress(0.95, "Matching the source length…")
+    out = chunks[0] if len(chunks) == 1 else _stitch(chunks, offsets, target, sr)
+    out = _fit(out, target)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _write_pcm(dest, out, sr, fmt)
+    if fmt == "wav":
+        got = pcm_frames(dest, sr)
+        if got != target:
+            raise MusicError(f"Remix length mismatch: {got} frames, source {target}")
+    note = (f"Remixed in {len(segs)} overlapping segments and crossfaded to match the source length"
+            if len(segs) > 1 else "")
+    return {"path": str(dest), "model": model_id, "label": info["label"], "seed": seed, "format": fmt,
+            "elapsed_s": round(time.time() - t0, 1), "mode": mode, "tags": style_prompt(prompt, style),
+            "duration": round(total_s, 2), "source_frames": target, "segments": len(segs),
+            "length_note": note, "sample_rate": sr, "channels": 2}

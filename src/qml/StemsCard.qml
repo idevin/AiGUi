@@ -18,6 +18,9 @@ Rectangle {
     readonly property bool failed: info.state === "error"
     readonly property bool stopped: info.state === "stopped"
     readonly property bool done: (info.state === "done" || info.state === "stopped") && hasStems
+    // Once stems exist they stay visible, also while AI Mix / export / remix / enhance runs.
+    readonly property bool showStems: hasStems && info.state !== "error"
+    readonly property bool bottomBusy: busy && hasStems
     readonly property var stemsList: info.stems || []
     readonly property string playingKey: backend.stemsPlaying || ""
     readonly property bool isMixResult: !!(info.mix_path)
@@ -177,7 +180,7 @@ Rectangle {
 
             StemAction {
                 objectName: "stemsStopButton"
-                visible: card.busy
+                visible: card.busy && !card.hasStems
                 text: qsTr("Stop")
                 glyph: "stop"
                 onClicked: backend.stopStems(card.uid)
@@ -186,12 +189,36 @@ Rectangle {
 
         // ---- Busy progress bar ----
         QQC2.ProgressBar {
-            visible: card.busy
+            objectName: "stemsTopProgress"
+            id: stemsTopProgress
+            visible: card.busy && !card.hasStems
             Layout.fillWidth: true
             from: 0
             to: 1
             value: Number(card.info.progress || 0)
             indeterminate: Number(card.info.progress || 0) <= 0.02
+            background: Rectangle {
+                implicitHeight: 6
+                radius: 3
+                color: Qt.rgba(1, 1, 1, 0.10)
+            }
+            contentItem: Item {
+                implicitHeight: 6
+                Rectangle {
+                    height: 6
+                    radius: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.accent
+                    width: stemsTopProgress.indeterminate ? parent.width * 0.3 : parent.width * stemsTopProgress.visualPosition
+                    x: stemsTopProgress.indeterminate ? (parent.width - width) * (0.5 + 0.5 * Math.sin(stemsTopProgress.indetPhase)) : 0
+                    property real indetPhase: 0
+                    SequentialAnimation on indetPhase {
+                        running: stemsTopProgress.indeterminate && stemsTopProgress.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: 2 * Math.PI; duration: 1600 }
+                    }
+                }
+            }
         }
 
         TextEdit {
@@ -228,7 +255,7 @@ Rectangle {
 
         // ---- AI mix summary badge (when an AI mix plan was applied) ----
         Rectangle {
-            visible: card.done && !!(card.info.ai_summary)
+            visible: card.showStems && !!(card.info.ai_summary)
             Layout.fillWidth: true
             implicitHeight: aiSumText.implicitHeight + 12
             radius: 10
@@ -256,7 +283,7 @@ Rectangle {
         // ---- Mix result: full mixed track delivered with its processed stems ----
         Rectangle {
             objectName: "stemsMixSection"
-            visible: card.done && card.isMixResult
+            visible: card.showStems && card.isMixResult
             Layout.fillWidth: true
             implicitHeight: mixRow.implicitHeight + 16
             radius: 12
@@ -325,7 +352,7 @@ Rectangle {
 
         TextEdit {
             objectName: "stemsProcessedHeader"
-            visible: card.done && card.isMixResult
+            visible: card.showStems && card.isMixResult
             text: qsTr("Processed stems")
             color: "#fcfcfc"
             opacity: 0.8
@@ -335,7 +362,8 @@ Rectangle {
 
         // ---- Per-stem interactive rows ----
         ColumnLayout {
-            visible: card.done
+            objectName: "stemsRows"
+            visible: card.showStems
             Layout.fillWidth: true
             spacing: 8
 
@@ -360,6 +388,7 @@ Rectangle {
                     color: Qt.rgba(1, 1, 1, isMuted ? 0.02 : 0.045)
                     border.width: 1
                     border.color: isSolo ? Theme.accent : Qt.rgba(1, 1, 1, 0.08)
+                    opacity: card.bottomBusy ? 0.7 : 1.0
 
                     ColumnLayout {
                         id: rowCol
@@ -440,6 +469,7 @@ Rectangle {
 
                                 StemControl {
                                     objectName: "stemSolo_" + (stemRow.modelData.name || stemRow.index)
+                                    enabled: !card.bottomBusy
                                     text: "S"
                                     active: stemRow.isSolo
                                     Accessible.name: qsTr("Solo stem")
@@ -450,6 +480,7 @@ Rectangle {
 
                                 StemControl {
                                     objectName: "stemMute_" + (stemRow.modelData.name || stemRow.index)
+                                    enabled: !card.bottomBusy
                                     text: "M"
                                     active: stemRow.isMuted
                                     Accessible.name: qsTr("Mute stem")
@@ -502,6 +533,7 @@ Rectangle {
                             }
                             StemSlider {
                                 id: volSlider
+                                enabled: !card.bottomBusy
                                 objectName: "stemVol_" + (stemRow.modelData.name || stemRow.index)
                                 Layout.fillWidth: true
                                 from: -24.0
@@ -527,6 +559,7 @@ Rectangle {
                             }
                             StemSlider {
                                 id: panSlider
+                                enabled: !card.bottomBusy
                                 objectName: "stemPan_" + (stemRow.modelData.name || stemRow.index)
                                 Layout.preferredWidth: 90
                                 from: -1.0
@@ -551,7 +584,8 @@ Rectangle {
 
         // ---- Master transport & folder actions ----
         RowLayout {
-            visible: card.done
+            objectName: "stemsTransportRow"
+            visible: card.showStems && !card.bottomBusy
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
@@ -586,9 +620,82 @@ Rectangle {
             Item { Layout.fillWidth: true }
         }
 
+        // ---- In-place progress area while mixing / exporting / remixing / enhancing ----
+        Rectangle {
+            objectName: "stemsBottomProgress"
+            visible: card.bottomBusy
+            Layout.fillWidth: true
+            implicitHeight: bottomBusyRow.implicitHeight + 16
+            radius: 12
+            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10)
+            border.width: 1
+            border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.40)
+            RowLayout {
+                id: bottomBusyRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 6
+                    TextEdit {
+                        objectName: "stemsBottomStage"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: card.info.stage || qsTr("Working…")
+                        color: "#fcfcfc"
+                        font: Theme.smallFont
+                        wrapMode: Text.Wrap
+                        readOnly: true
+                        padding: 0
+                        textFormat: TextEdit.PlainText
+                    }
+                    QQC2.ProgressBar {
+                        objectName: "stemsBottomProgressBar"
+                        id: stemsBottomProgressBar
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 1
+                        value: Number(card.info.progress || 0)
+                        indeterminate: Number(card.info.progress || 0) <= 0.02
+            background: Rectangle {
+                implicitHeight: 6
+                radius: 3
+                color: Qt.rgba(1, 1, 1, 0.10)
+            }
+            contentItem: Item {
+                implicitHeight: 6
+                Rectangle {
+                    height: 6
+                    radius: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.accent
+                    width: stemsBottomProgressBar.indeterminate ? parent.width * 0.3 : parent.width * stemsBottomProgressBar.visualPosition
+                    x: stemsBottomProgressBar.indeterminate ? (parent.width - width) * (0.5 + 0.5 * Math.sin(stemsBottomProgressBar.indetPhase)) : 0
+                    property real indetPhase: 0
+                    SequentialAnimation on indetPhase {
+                        running: stemsBottomProgressBar.indeterminate && stemsBottomProgressBar.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0; to: 2 * Math.PI; duration: 1600 }
+                    }
+                }
+            }
+                    }
+                }
+                StemAction {
+                    objectName: "stemsBottomStopButton"
+                    text: qsTr("Stop")
+                    glyph: "stop"
+                    onClicked: backend.stopStems(card.uid)
+                }
+            }
+        }
+
         // ---- AI Mix bar ----
         RowLayout {
-            visible: card.done
+            objectName: "stemsAiMixRow"
+            visible: card.showStems && !card.bottomBusy
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
@@ -665,7 +772,7 @@ Rectangle {
 
         TextEdit {
             objectName: "stemsEnhanceNote"
-            visible: (card.done || card.info.state === "enhancing") && ((card.info.state === "enhancing") || !!(card.info.enhance_error))
+            visible: card.showStems && !card.bottomBusy && !!(card.info.enhance_error)
             Layout.fillWidth: true
             text: card.info.state === "enhancing" ? qsTr("Enhancing prompt…") : (card.info.enhance_error || "")
             color: "#fcfcfc"

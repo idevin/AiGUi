@@ -113,8 +113,10 @@ class MusicPlugin(Plugin):
          "choices": [{"value": k, "label": v["label"]} for k, v in mg.MODELS.items()]},
         {"key": "strength", "label": "Remix strength", "type": "choice", "default": "0.55",
          "choices": [{"value": v, "label": lab} for v, lab in mg.STRENGTHS]},
-        {"key": "duration", "label": "Duration", "type": "choice", "default": "30",
-         "choices": [{"value": d, "label": f"{d} s"} for d in mg.DURATIONS]},
+        {"key": "duration", "label": "Duration", "type": "choice", "default": "match",
+         "choices": [{"value": "match", "label": "Match source (remix) / 30 s"}]
+                    + [{"value": d, "label": f"{d} s"} for d in mg.DURATIONS],
+         "help": "Length of generated music. A remix of an attached track always keeps exactly the source track length: ACE-Step renders it directly, Stable Audio Open (47 s max) is generated in overlapping crossfaded segments."},
         {"key": "format", "label": "Format", "type": "choice", "default": "mp3",
          "choices": [{"value": "mp3", "label": "MP3"}, {"value": "wav", "label": "WAV"}]},
         {"key": "enhance", "label": "Enhance prompt", "type": "bool", "default": True,
