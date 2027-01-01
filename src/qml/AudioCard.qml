@@ -279,20 +279,28 @@ Rectangle {
 
         // transcript (optional)
         ColumnLayout {
+            id: transcriptSection
+            readonly property bool noSpeech: {
+                const sp = card.sub("speech")
+                if (!sp || sp.error || sp.available === false) return false
+                return sp.speech_detected === false || (sp.text !== undefined && !sp.text && !sp.note)
+            }
             Layout.fillWidth: true
-            visible: card.done && !!card.sub("speech.text")
+            visible: card.done && (!!card.sub("speech.text") || noSpeech)
             spacing: 2
             QQC2.Label {
+                objectName: "audioCardSpeechTitle"
                 color: Kirigami.Theme.textColor
-                text: qsTr("Speech (%1, whisper.cpp)").arg(card.sub("speech.language") || "?")
+                text: transcriptSection.noSpeech ? qsTr("Speech (whisper.cpp)")
+                      : qsTr("Speech (%1, whisper.cpp)").arg(card.sub("speech.language") || "?")
                 font: Theme.smallFont; opacity: 0.7
             }
             TextEdit {
                 objectName: "audioCardTranscript"
                 Layout.fillWidth: true
-                text: card.sub("speech.text") || ""
+                text: transcriptSection.noSpeech ? qsTr("No speech detected") : (card.sub("speech.text") || "")
                 wrapMode: TextEdit.Wrap
-                color: Kirigami.Theme.textColor
+                color: transcriptSection.noSpeech ? "#a1a9b1" : Kirigami.Theme.textColor
                 font.italic: true
                 readOnly: true
                 selectByMouse: true

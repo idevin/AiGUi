@@ -200,7 +200,7 @@ SYSTEM_AUDIO = (
     "You are an audio assistant inside the AiGUi desktop app (KDE). Reply in the user's language, briefly "
     "and to the point. You cannot hear audio: rely only on the local analysis JSON reports the user attaches "
     "(BS.1770 loudness in LUFS, true peak, clipping, RMS, dynamics, noise floor, silence, spectrum, tempo, key, "
-    "transcribed speech). Never invent values that are not in the report; if an estimate is unreliable (e.g. low "
+    "transcribed speech). If the report says no speech was detected, state that there is no speech or lyrics; do not invent speech or lyrics. Never invent values that are not in the report; if an estimate is unreliable (e.g. low "
     "key confidence), say so. References: streaming -14 LUFS / true peak -1 dBTP, podcast -16 LUFS, "
     "broadcast EBU R128 -23 LUFS.")
 SYSTEM_TOOLS = (
@@ -1135,6 +1135,12 @@ class Backend(QObject):
                           "plan": m.get("plan") or {}, "uid": m.get("uid", ""),
                           "toolLog": m.get("toolLog") or [], "usage": m.get("usage") or {}})
             it = items[-1]
+            if it["kind"] == "audio":
+                rep = it["card"].get("report")
+                if isinstance(rep, dict) and isinstance(rep.get("speech"), dict):
+                    cleaned = aa.normalize_speech(rep["speech"])
+                    if cleaned != rep["speech"]:
+                        it["card"] = dict(it["card"], report=dict(rep, speech=cleaned))
             if it["kind"] == "stems" and it["card"].get("state") in STEMS_ACTIVE_STATES:
                 live = getattr(self, "_stems_jobs", {}).get(it.get("uid"))
                 if live is None or live["cancel"].is_set():
@@ -6850,7 +6856,10 @@ class Backend(QObject):
     def copyReport(self, uid):
         i, c = self._card(uid)
         if c and c.get("report"):
-            self.copyText(json.dumps(c["report"], ensure_ascii=False, indent=1))
+            report = c["report"]
+            if isinstance(report.get("speech"), dict):
+                report = dict(report, speech=aa.normalize_speech(report["speech"]))
+            self.copyText(json.dumps(report, ensure_ascii=False, indent=1))
 
     # ---------- local processing plans ----------
     def _plan_source(self, plan):

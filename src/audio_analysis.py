@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -356,6 +357,138 @@ def spectrogram_png(mono, sr, path, width=900, height=200):
 TRANSCRIBE_MAX_SECONDS = 300  # set by the Voice skill
 
 
+# whisper.cpp's --suppress-nst is intentionally not used: it removes the brackets
+# around annotations, leaving bare words such as 'music' that look like speech.
+# Only recognised non-speech annotations are removed. Parenthetical lyrics such as
+# "(I love you)" and ordinary words such as "music" remain part of the transcript.
+_NONSPEECH_CORE = set("""
+music musical soundtrack instrumental instrumentals melody jingle jingles
+noise noises noisy sound sounds silence silent
+applause applauding applauds clapping claps
+laughter laugh laughs laughing laughed chuckle chuckles chuckling giggle giggles giggling
+inaudible unintelligible indistinct
+static humming hum hums singing sings chatter chattering mumbling mumbles murmuring murmur
+cough coughs coughing sigh sighs sighing gasp gasps gasping sneeze sneezes sneezing
+sniff sniffs sniffing snore snores snoring breathing exhales exhale exhaling inhales inhale
+whistle whistles whistling cheers cheering crosstalk
+intro outro interlude
+thunder lightning siren sirens chirping barking barks footsteps
+beep beeps beeping honking honk ringing
+explosion explosions gunshot gunshots
+screaming screams yelling shouting crying sobs sobbing groans groaning grunting
+typing rustling rustles clicks click clicking
+музыка музыкальный инструментал инструментальная шум шумы звук звуки тишина
+аплодисменты смех хохот неразборчиво невнятно вздох вздохи кашель
+""".split())
+
+_NONSPEECH_MODIFIERS = set("""
+soft softly gentle gently loud loudly quiet quietly faint distant background foreground
+upbeat dramatic tense sad happy cheerful calm calming peaceful relaxing soothing
+slow fast light bright dark intense ominous suspenseful
+electronic ambient classical acoustic jazz rock pop dance live
+piano guitar drums violin synth synthesizer
+play plays playing played continues continue continuing starts start starting
+ends end ending ended stops stop stopping fades fade fading faded
+out in on off into opening closing
+audience crowd people male female bird birds dog dogs cat
+the a an of and with is are or effect effects
+muffled white audio track theme repeated repeating
+фоновая фоновый фоновое тихая тихий громкая громкий играет звучит и эффект эффекты
+""".split())
+
+_NONSPEECH_PHRASES = {
+    "blank", "blank audio", "empty audio", "no speech", "no audio", "no sound", "no sounds",
+    "foreign language", "speaking in foreign language", "speaking foreign language",
+    "speaks foreign language", "speaking in a foreign language", "foreign speech",
+    "indistinct speech", "indistinct talking", "indistinct voices", "indistinct conversation",
+    "inaudible speech", "unintelligible speech", "background conversation", "background talking",
+    "clears throat", "clearing throat", "throat clearing", "pause", "long pause", "short pause",
+    "wind", "wind blowing", "wind howling", "rain", "rain falling", "raining", "heavy rain",
+    "door opens", "door closes", "door opening", "door closing", "door slams", "door creaks",
+    "knocking", "knock on door", "bell", "bells", "bell ringing", "phone ringing",
+    "telephone ringing", "birds", "birds chirping", "bird chirping", "birds singing",
+    "engine", "car engine", "traffic", "car horn", "horn", "waves", "ocean waves",
+    "water running", "piano", "guitar", "drums", "violin", "piano playing", "guitar playing",
+    "drums playing", "audio logo", "ambient", "нет речи", "иностранная речь",
+}
+
+_ANNOTATION = re.compile(
+    r"\[([^\[\]]*)\]|\(([^()]*)\)|\{([^{}]*)\}|【([^【】]*)】|（([^（）]*)）|［([^［］]*)］|"
+    r"<([^<>]*)>|\*{1,3}([^*\n]+?)\*{1,3}"
+)
+_MUSIC_SYMBOLS = re.compile(r"[♪♫♬♩🎵🎶]+")
+_WHISPER_SPECIAL = re.compile(
+    r"<\|(?:startoftranscript|endoftext|startofprev|startoflm|transcribe|translate|"
+    r"notimestamps|nospeech|\d+(?:\.\d+)?|[a-z]{2,3})\|>", re.I)
+
+
+def _is_nonspeech(inner):
+    s = _MUSIC_SYMBOLS.sub(" ", inner).strip().lower()
+    s = re.sub(r"[_\-–—/,;&+.:!?]+", " ", s)
+    s = " ".join(s.split())
+    if not s or s in _NONSPEECH_PHRASES:
+        return True
+    words = s.split()
+    return (len(words) <= 10 and any(w in _NONSPEECH_CORE for w in words)
+            and all(w in _NONSPEECH_CORE or w in _NONSPEECH_MODIFIERS for w in words))
+
+
+def clean_transcript(text, truncated=False):
+    """Remove Whisper's non-speech annotations and normalize whitespace."""
+    original = str(text or "")
+    cleaned = _MUSIC_SYMBOLS.sub(" ", _WHISPER_SPECIAL.sub(" ", original))
+
+    def replace(m):
+        inner = next((g for g in m.groups() if g is not None), "")
+        if _is_nonspeech(inner):
+            return " "
+        # Also check timestamps emitted by Whisper, e.g. [00:00.000 --> 00:02.000].
+        if m.group(1) is not None and re.fullmatch(
+                r"\s*\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*-->\s*\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*", inner):
+            return " "
+        return m.group(0)
+
+    while True:
+        nxt = _ANNOTATION.sub(replace, cleaned)
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+
+    # Older versions truncated before filtering and could leave half an annotation.
+    if truncated:
+        m = re.search(r"\[([^\[\]]*)$|\(([^()]*)$", cleaned)
+        if m:
+            partial = (m.group(1) if m.group(1) is not None else m.group(2)).strip().lower().replace("_", " ")
+            prefixes = ("music", "blank audio", "noise", "sound", "applause", "laughter",
+                        "silence", "inaudible", "indistinct", "instrumental")
+            if partial and (_is_nonspeech(partial) or
+                            (len(partial) >= 2 and any(p.startswith(partial) for p in prefixes))):
+                cleaned = cleaned[:m.start()]
+
+    removed = cleaned != original
+    cleaned = " ".join(cleaned.split())
+    if removed:
+        cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+        if re.match(r"^\s*(?:[\[({【（［<*]|[♪♫♬♩🎵🎶])", original):
+            cleaned = re.sub(r"^[,.;:!?]+\s*", "", cleaned)
+    if not any(ch.isalnum() for ch in cleaned):
+        return ""
+    return cleaned
+
+
+def normalize_speech(speech):
+    """Return a cleaned copy of a transcription, including one saved by an older version."""
+    if not isinstance(speech, dict) or speech.get("error") or "text" not in speech:
+        return speech
+    sp = dict(speech)
+    text = clean_transcript(sp.get("text"), truncated=bool(sp.get("truncated")))
+    sp["text"] = text
+    sp["speech_detected"] = bool(text)
+    if not text:
+        sp.pop("language", None)
+    return sp
+
+
 def whisper_model():
     env = os.environ.get("OLLAMA_KDE_WHISPER_MODEL")
     if env and Path(env).is_file():
@@ -399,12 +532,12 @@ def transcribe(path, max_seconds=300, threads=None):
             return {"available": True, "error": (p.stderr.strip().splitlines() or ["whisper-cli failed"])[-1][:200]}
         j = json.loads(js.read_text(errors="replace"))
         segs = j.get("transcription") or []
-        text = " ".join(s.get("text", "").strip() for s in segs).strip()
-        lang = (j.get("result") or {}).get("language", "")
+        text = clean_transcript(" ".join((s.get("text") or "").strip() for s in segs))
+        lang = (j.get("result") or {}).get("language", "") if text else ""
         return {"available": True, "language": lang, "model": Path(st["model"]).name,
                 "max_seconds": max_seconds, "elapsed_s": round(time.time() - t0, 1),
                 "segments": len(segs), "text": text[:4000], "truncated": len(text) > 4000,
-                "speech_detected": bool(text and not set(text.lower()) <= set(" .,!?-[]()music"))}
+                "speech_detected": bool(text)}
 
 
 # ---------------------------------------------------------------- main entry point
@@ -524,6 +657,11 @@ def compact_report(report):
         sil["regions"] = sil["regions"][:12]
         sil["regions_truncated"] = True
     sp = r.get("speech", {})
+    if isinstance(sp, dict) and not sp.get("error") and "text" in sp:
+        sp = normalize_speech(sp)
+        r["speech"] = sp
+        if not sp["speech_detected"]:
+            sp["text"] = "No speech detected"
     if sp.get("text") and len(sp["text"]) > 1500:
         sp["text"] = sp["text"][:1500] + "…"
     return json.dumps(r, ensure_ascii=False, separators=(",", ":"))
