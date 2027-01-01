@@ -32,6 +32,7 @@ Item {
     readonly property bool isFile: kind === "file"
     readonly property bool isVideo: kind === "video"
     readonly property bool isMusic: kind === "music"
+    readonly property bool isStems: kind === "stems"
     readonly property real maxW: Math.min(ListView.view.width - Kirigami.Units.gridUnit * 3, Kirigami.Units.gridUnit * 46)
 
     width: ListView.view.width
@@ -72,6 +73,7 @@ Item {
              : msg.isFile ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 28)
              : msg.isVideo ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 40)
              : msg.isMusic ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 36)
+             : msg.isStems ? Math.min(msg.maxW, Kirigami.Units.gridUnit * 42)
              : msg.isUser ? (msg.editing ? Math.min(msg.maxW * 0.8, Kirigami.Units.gridUnit * 36)
                                          : Math.min(userText.implicitWidth + Kirigami.Units.largeSpacing * 2, msg.maxW * 0.8)) : msg.maxW
         // Extra breathing room above and below the user text bubble.
@@ -83,6 +85,7 @@ Item {
                       : msg.isFile ? (fileCard.item ? fileCard.item.implicitHeight : 0)
                       : msg.isVideo ? (videoCard.item ? videoCard.item.implicitHeight : 0)
                       : msg.isMusic ? (musicCard.item ? musicCard.item.implicitHeight : 0)
+                      : msg.isStems ? (stemsCard.item ? stemsCard.item.implicitHeight : 0)
                       : msg.isUser ? userBubble.height : assistantCol.implicitHeight + assistantCol.y) + userOuterGap * 2
 
         // ----- attached audio file -----
@@ -132,6 +135,14 @@ Item {
             visible: active
             width: parent.width
             sourceComponent: MusicCard { info: msg.card; uid: msg.uid }
+        }
+        Loader {
+            id: stemsCard
+            visible: msg.isStems
+            active: msg.isStems
+            anchors.left: parent.left
+            anchors.right: parent.right
+            sourceComponent: StemsCard { info: msg.card; uid: msg.uid }
         }
 
         // ----- user -----

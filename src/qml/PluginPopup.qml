@@ -151,15 +151,43 @@ QQC2.Popup {
         }
         Component {
             id: choiceC
-            AppComboBox {
+            RowLayout {
                 readonly property var f: parent && parent.field ? parent.field : ({ choices: [], value: "" })
-                model: f.choices.map(c => c.label)
-                currentIndex: Math.max(0, f.choices.findIndex(c => String(c.value) === String(f.value)))
-                onActivated: backend.setPluginSetting(pop.pluginId, f.key, f.choices[index].value)
-                // Optional explanation from the settings schema (e.g. video restyle strength).
-                QQC2.ToolTip.visible: hovered && !!f.help
-                QQC2.ToolTip.delay: 400
-                QQC2.ToolTip.text: f.help || ""
+                spacing: 8
+                AppComboBox {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    model: parent.f.choices.map(c => c.label)
+                    currentIndex: Math.max(0, parent.f.choices.findIndex(c => String(c.value) === String(parent.f.value)))
+                    onActivated: backend.setPluginSetting(pop.pluginId, parent.f.key, parent.f.choices[index].value)
+                }
+                Rectangle {
+                    objectName: "settingHelpIcon"
+                    visible: !!parent.f.help
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: 9
+                    color: choiceHelpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                    border.width: 1
+                    border.color: choiceHelpMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.35) : Qt.rgba(1, 1, 1, 0.16)
+                    QQC2.Label {
+                        anchors.centerIn: parent
+                        text: "?"
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        opacity: choiceHelpMouse.containsMouse ? 0.95 : 0.6
+                    }
+                    MouseArea {
+                        id: choiceHelpMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.WhatsThisCursor
+                    }
+                    QQC2.ToolTip.visible: choiceHelpMouse.containsMouse
+                    QQC2.ToolTip.delay: 300
+                    QQC2.ToolTip.text: parent.f.help || ""
+                }
             }
         }
         Component {
@@ -351,6 +379,69 @@ QQC2.Popup {
         }
 
         // Music: model download status with Cancel / Retry.
+        ColumnLayout {
+            id: stemsPanel
+            visible: pop.p !== null && pop.p.panel === "stems"
+            Layout.fillWidth: true
+            spacing: 8
+            readonly property var dl: pop.p && pop.p.download ? pop.p.download : ({})
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitWidth: 0
+                implicitHeight: stemsDlCol.implicitHeight + 20
+                radius: 12
+                color: Qt.rgba(1, 1, 1, 0.04)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.08)
+                ColumnLayout {
+                    id: stemsDlCol
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: stemsPanel.dl.state === "ready" ? "#5fd38a"
+                                 : (stemsPanel.dl.state === "downloading" || stemsPanel.dl.state === "waiting_network") ? Theme.accent
+                                 : stemsPanel.dl.state === "error" ? "#e05a5a" : Qt.rgba(1, 1, 1, 0.3)
+                        }
+                        QQC2.Label {
+                            objectName: "stemsDownloadStatus"
+                            text: qsTr("Model files: %1").arg(stemsPanel.dl.text || "")
+                            font: Theme.smallFont
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                        AppButton {
+                            objectName: "stemsDownloadCancel"
+                            visible: stemsPanel.dl.state === "downloading" || stemsPanel.dl.state === "waiting_network"
+                            text: qsTr("Cancel")
+                            onClicked: backend.cancelStemsDownload()
+                        }
+                        AppButton {
+                            objectName: "stemsDownloadRetry"
+                            visible: stemsPanel.dl.state === "error" || stemsPanel.dl.state === "missing"
+                            text: qsTr("Download")
+                            onClicked: backend.retryStemsDownload()
+                        }
+                    }
+                    QQC2.ProgressBar {
+                        visible: stemsPanel.dl.state === "downloading" || stemsPanel.dl.state === "waiting_network"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: 100
+                        value: Number(stemsPanel.dl.percent || 0)
+                    }
+                }
+            }
+        }
+
         ColumnLayout {
             id: musicPanel
             objectName: "musicPanel"

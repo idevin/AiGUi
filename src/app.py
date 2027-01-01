@@ -28,6 +28,7 @@ import doc_reader  # noqa: E402
 import ollama_wait  # noqa: E402
 import video_gen as vg  # noqa: E402
 import music_gen as mg  # noqa: E402
+import stems_gen as sg  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
 import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
@@ -38,6 +39,7 @@ import plugins as plug  # noqa: E402
 from plugins import translator as plug_translator  # noqa: E402
 from plugins import video as plug_video  # noqa: E402
 from plugins import music as plug_music  # noqa: E402
+from plugins import stems as plug_stems  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
@@ -191,6 +193,7 @@ SETTINGS = DATA / "settings.json"
 IMAGES = DATA / "images"
 VIDEOS = DATA / "videos"
 MUSIC = DATA / "music"
+STEMS = DATA / "stems"
 migrate_legacy_app_data(DATA)
 
 SYSTEM_AUDIO = (
@@ -430,6 +433,13 @@ class Worker(QObject):
     musicDone = Signal(str, object)
     musicFailed = Signal(str, str)
     musicDownload = Signal(object)
+    stemsProgress = Signal(str, float, str)
+    stemsDone = Signal(str, object)
+    stemsFailed = Signal(str, str)
+    stemsDownload = Signal(object)
+    stemsMixDone = Signal(str, object)
+    stemsMixFailed = Signal(str, str)
+    stemsPlayingSignal = Signal(str)
     enhanceDone = Signal(int, bool, str, str)  # token, ok, text, error
     editEnhanceDone = Signal(int, bool, str, str)  # token, ok, text, error (inline message editor)
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
@@ -849,6 +859,7 @@ class Backend(QObject):
     uiScaleChanged = Signal()
     imageGenChanged = Signal()
     pluginsChanged = Signal()
+    stemsPlayingChanged = Signal()
     pluginResult = Signal(str, bool, str)
     pluginOpenRequested = Signal(str, str)
     imageFinished = Signal(str, str)  # (uid, error)
@@ -942,6 +953,18 @@ class Backend(QObject):
         self._music_cancel = None
         self._music_waiting = None
         self._music_downloader = mg.Downloader(on_change=lambda snap: self.worker.musicDownload.emit(snap))
+        self.worker.stemsProgress.connect(self._on_stems_progress)
+        self.worker.stemsDone.connect(self._on_stems_done)
+        self.worker.stemsFailed.connect(self._on_stems_failed)
+        self.worker.stemsDownload.connect(self._on_stems_download)
+        self.worker.stemsMixDone.connect(self._on_stems_mix_done)
+        self.worker.stemsMixFailed.connect(self._on_stems_mix_failed)
+        self.worker.stemsPlayingSignal.connect(self._on_stems_playing)
+        self._stems_cancel = None
+        self._stems_waiting = None
+        self._stems_playing = ""
+        self._stems_downloader = sg.Downloader(on_change=lambda snap: self.worker.stemsDownload.emit(snap))
+        self._stem_player = sg.StemPlayer(on_change=lambda key: self.worker.stemsPlayingSignal.emit(key))
         self._video_cancel = None
         self.worker.enhanceDone.connect(self._on_enhance_done)
         self.worker.editEnhanceDone.connect(self._on_edit_enhance_done)
@@ -1006,6 +1029,8 @@ class Backend(QObject):
             self._video_ensure_download()
         if self._plugins.enabled("music"):
             self._music_ensure_download()
+        if self._plugins.enabled("stems"):
+            self._stems_ensure_download()
         self._load_index()
         self.render_timer = QTimer(self)
         self.render_timer.setSingleShot(True)
@@ -1072,7 +1097,8 @@ class Backend(QObject):
 
     def _tasks_sync_downloads(self):
         for skill, dl, ready in (("video", self._video_downloader, vg.model_ready),
-                                 ("music", self._music_downloader, mg.model_ready)):
+                                 ("music", self._music_downloader, mg.model_ready),
+                                 ("stems", self._stems_downloader, sg.model_ready)):
             tid = f"download-{skill}"
             if dl.running and dl.model_id and not ready(dl.model_id):
                 self._tasks[tid] = {"id": tid, "type": "download", "skill": skill, "model": dl.model_id,
@@ -1184,6 +1210,9 @@ class Backend(QObject):
             return True
         if skill == "music" and model in mg.MODELS and not mg.model_ready(model):
             self._music_downloader.start(model)
+            return True
+        if skill == "stems" and model in sg.MODELS and not sg.model_ready(model):
+            self._stems_downloader.start(model)
             return True
         if skill == "ollama" and model:
             self.pullModel(model)
@@ -1899,6 +1928,9 @@ class Backend(QObject):
         if text and self._maybe_video_turn(text):
             self._persist()
             return True
+        if self._maybe_stems_turn(text):
+            self._persist()
+            return True
         if text and self._maybe_music_turn(text):
             self._persist()
             return True
@@ -1959,6 +1991,11 @@ class Backend(QObject):
             return None
         kind = m.get("kind") or "text"
         card = m.get("card") or {}
+        if kind == "stems":
+            mid = card.get("model") or sg.DEFAULT_MODEL
+            label = (sg.MODELS.get(mid) or {}).get("label") or mid
+            running = card.get("state") in ("separating", "generating", "mixing", "queued", "starting")
+            return {"skill": "stems", "model": label, "note": "Stems  ·  Stem Fission", "running": running}
         if kind in ("video", "music", "image"):
             label = card.get("label") or m.get("modelName") or ""
             mod = {"video": vg, "music": mg, "image": ig}[kind]
@@ -2445,6 +2482,8 @@ class Backend(QObject):
         if self._maybe_translate_turn(text):
             return
         if self._maybe_video_turn(text):
+            return
+        if self._maybe_stems_turn(text):
             return
         if self._maybe_music_turn(text):
             return
@@ -2976,6 +3015,8 @@ class Backend(QObject):
         if (again.get("kind") or "text") == "text" and text and self._maybe_video_turn(text):
             self._persist()
             return
+        if (again.get("kind") or "text") == "text" and self._maybe_stems_turn(text):
+            return
         if (again.get("kind") or "text") == "text" and text and self._maybe_music_turn(text):
             self._persist()
             return
@@ -3315,6 +3356,14 @@ class Backend(QObject):
             if waiting:
                 self._music_waiting = None
                 self._finish_music(waiting["uid"], None, "stopped")
+        if self._stems_cancel is not None:
+            self._stems_cancel.set()
+            waiting = getattr(self, "_stems_waiting", None)
+            if waiting:
+                self._stems_waiting = None
+                self._finish_stems(waiting["uid"], None, "stopped")
+        if hasattr(self, "_stem_player") and self._stem_player is not None:
+            self._stem_player.stop()
         if getattr(self, "_chat_wait_active", False):
             self._chat_wait_active = False
             self._chat_wait_token += 1
@@ -3332,7 +3381,7 @@ class Backend(QObject):
         "_reply", "_buf", "_content", "_thinking", "_err", "_aborted", "_t0", "_stream_done", "_stats",
         "_tool_calls", "_body", "_restart_silent", "_pending", "_pending_token",
         "_translate_cancel", "_image_cancel", "_video_cancel", "_video_waiting",
-        "_music_cancel", "_music_waiting", "_chat_wait_active", "_chat_wait_token", "_chat_wait_step",
+        "_music_cancel", "_music_waiting", "_stems_cancel", "_stems_waiting", "_chat_wait_active", "_chat_wait_token", "_chat_wait_step",
         "_chat_wait_line", "_thinking_prefix", "_answer_prefix", "_agent_steps", "_project_tools_on",
         "_app_tools_on", "_turn_messages", "_deferred_image", "_usage", "_waiting",
         "_plan_running", "_plan_chat_id", "_busy",
@@ -3344,7 +3393,7 @@ class Backend(QObject):
             "_t0": 0.0, "_stream_done": False, "_stats": "", "_tool_calls": [], "_body": None,
             "_restart_silent": False, "_pending": None, "_pending_token": 0,
             "_translate_cancel": None, "_image_cancel": None, "_video_cancel": None, "_video_waiting": None,
-            "_music_cancel": None, "_music_waiting": None, "_chat_wait_active": False,
+            "_music_cancel": None, "_music_waiting": None, "_stems_cancel": None, "_stems_waiting": None, "_chat_wait_active": False,
             "_chat_wait_token": 0, "_chat_wait_step": 0, "_chat_wait_line": "",
             "_thinking_prefix": "", "_answer_prefix": "", "_agent_steps": 0, "_project_tools_on": False,
             "_app_tools_on": False, "_turn_messages": None, "_deferred_image": "", "_usage": {},
@@ -3488,7 +3537,7 @@ class Backend(QObject):
 
     def _comfy_jobs_active(self):
         def n(st):
-            return sum(1 for k in ("_image_cancel", "_video_cancel", "_music_cancel") if st.get(k) is not None)
+            return sum(1 for k in ("_image_cancel", "_video_cancel", "_music_cancel", "_stems_cancel") if st.get(k) is not None)
         total = n(self._snapshot_run_state())
         if self._route_cid:
             total += n(getattr(self, "_route_saved_state", None) or {})
@@ -4727,6 +4776,423 @@ class Backend(QObject):
             rv.clear()
             self.enhanceChanged.emit()
 
+
+    # ---------- stems skill ----------
+    def _get_stems_playing(self):
+        return getattr(self, "_stems_playing", "")
+    stemsPlaying = Property(str, _get_stems_playing, notify=stemsPlayingChanged)
+
+    def _on_stems_playing(self, key):
+        key = str(key or "")
+        if key != self._stems_playing:
+            self._stems_playing = key
+            self.stemsPlayingChanged.emit()
+
+    def stems_download_snapshot(self):
+        return self._stems_downloader.snapshot()
+
+    def _stems_model(self):
+        p = self._plugins.get("stems")
+        m = p.get("model") if p is not None else sg.DEFAULT_MODEL
+        return m if m in sg.MODELS else sg.DEFAULT_MODEL
+
+    def _stems_dereverb(self):
+        p = self._plugins.get("stems")
+        return bool(p.get("dereverb")) if p is not None else False
+
+    def _stems_ensure_download(self):
+        model = self._stems_model()
+        dereverb = self._stems_dereverb()
+        if sg.model_ready(model, dereverb=dereverb):
+            return False
+        return self._stems_downloader.start(model, dereverb=dereverb)
+
+    def _on_stems_download(self, snap):
+        self._note_download_task("stems", snap)
+        self._on_stems_download_here(snap)
+        for cid in list(self._bg):
+            sess = self._bg.get(cid)
+            if sess is not None and sess["state"].get("_stems_waiting"):
+                with self._route_to(cid):
+                    self._on_stems_download_here(snap, emit=False)
+
+    def _on_stems_download_here(self, snap, emit=True):
+        if emit:
+            self.pluginsChanged.emit()
+        job = getattr(self, "_stems_waiting", None)
+        if not job or snap.get("model") != job["model"]:
+            return
+        uid = job["uid"]
+        if self._stems_cancel is not None and self._stems_cancel.is_set():
+            return
+        if snap.get("state") == "waiting_network":
+            self._stems_status(uid, f"Waiting for network... ({snap.get('percent', 0)}%)")
+        elif snap.get("state") == "downloading":
+            self._stems_status(uid, f"Downloading {job['model']} {snap.get('percent', 0)}% "
+                                    f"({sg.fmt_mb(snap.get('done'))} / {sg.fmt_mb(snap.get('total'))})...")
+        elif snap.get("state") == "done" or sg.model_ready(job["model"], dereverb=job.get("dereverb", False)):
+            self._stems_waiting = None
+            self._run_stems_job(job)
+        elif snap.get("state") in ("error", "cancelled"):
+            if self._stems_downloader.running and self._stems_downloader.model_id == job["model"]:
+                return
+            self._stems_waiting = None
+            msg = ("Stem Fission download failed: " + (snap.get("error") or "")) if snap.get("state") == "error"                 else "Stem Fission download was cancelled."
+            self._finish_stems(uid, None, msg)
+
+    @Slot()
+    def cancelStemsDownload(self):
+        self._stems_downloader.cancel()
+
+    @Slot()
+    def retryStemsDownload(self):
+        if self._plugins.enabled("stems"):
+            self._stems_downloader.start(self._stems_model(), dereverb=self._stems_dereverb())
+
+    def _stems_status(self, uid, stage, frac=None):
+        _, m = self.msgs.find_uid(uid)
+        if not m:
+            return
+        c = dict(m.get("card") or {})
+        c["stage"] = stage
+        if frac is not None:
+            c["progress"] = float(frac)
+        self.msgs.update_uid(uid, card=c)
+
+    def _find_stems_source(self, text):
+        """Find attached audio or video from the current turn (or referenced earlier turn)."""
+        current, earlier = sctx.split_attachments(self.msgs.items)
+        for e in reversed(current):
+            if e["type"] in ("audio", "video"):
+                return e["path"], e["type"]
+        if sctx.references_result(text) or sctx.references_file(text) or plug_stems.is_stems_request(text, has_audio=True):
+            for e in reversed(earlier):
+                if e["type"] in ("audio", "video"):
+                    return e["path"], e["type"]
+        return None, None
+
+    def _maybe_stems_turn(self, text):
+        if not self._plugins.enabled("stems"):
+            return False
+        src_path, src_type = self._find_stems_source(text or "")
+        has_audio = src_type == "audio"
+        has_video = src_type == "video"
+        if not src_path or not Path(src_path).is_file():
+            return False
+        if not plug_stems.is_stems_request(text or "", has_audio=has_audio, has_video=has_video):
+            return False
+
+        p = self._plugins.get("stems")
+        model = self._stems_model()
+        quality = (p.get("quality") if p is not None else None) or sg.DEFAULT_QUALITY
+        preset_def = (p.get("stems") if p is not None else None) or "all"
+        preset = plug_stems.detect_preset_override(text or "", default_preset=preset_def)
+        dereverb = self._stems_dereverb()
+
+        uid = uuid.uuid4().hex[:12]
+        out_dir = STEMS / uid
+        card = {
+            "state": "separating",
+            "title": Path(src_path).name,
+            "file": Path(src_path).name,
+            "source": str(src_path),
+            "out_dir": str(out_dir),
+            "model": model,
+            "quality": quality,
+            "preset": preset,
+            "dereverb": dereverb,
+            "progress": 0.0,
+            "stage": "Starting Stem Fission...",
+            "stems": [],
+            "error": "",
+        }
+        self.msgs.append({"msgRole": "assistant", "kind": "stems", "uid": uid, "card": card,
+                          "modelName": model, "content": ""})
+        self._set_busy(True)
+        self._stems_cancel = threading.Event()
+        job = {
+            "uid": uid,
+            "source": str(src_path),
+            "out_dir": str(out_dir),
+            "model": model,
+            "quality": quality,
+            "preset": preset,
+            "dereverb": dereverb,
+        }
+        if not sg.model_ready(model, dereverb=dereverb):
+            self._stems_waiting = job
+            snap = self._stems_downloader.snapshot()
+            if not (self._stems_downloader.running and snap.get("model") == model):
+                self._stems_downloader.start(model, dereverb=dereverb)
+            self._stems_status(uid, f"Downloading {model} weights...")
+        else:
+            self._run_stems_job(job)
+        self._persist()
+        return True
+
+    def _run_stems_job(self, job):
+        uid = job["uid"]
+        cancel = self._stems_cancel
+        ollama_url = getattr(self, "_url", None) or sg.OLLAMA_URL
+
+        def _work():
+            try:
+                res = sg.separate_audio(
+                    job["source"],
+                    job["out_dir"],
+                    model=job["model"],
+                    quality=job["quality"],
+                    preset=job["preset"],
+                    dereverb=job["dereverb"],
+                    cancel=cancel,
+                    on_progress=lambda f, s: self.worker.stemsProgress.emit(uid, float(f), str(s)),
+                    ollama_url=ollama_url,
+                )
+                self.worker.stemsDone.emit(uid, res)
+            except sg.StemsCancelled:
+                self.worker.stemsFailed.emit(uid, "stopped")
+            except Exception as exc:
+                self.worker.stemsFailed.emit(uid, str(exc) or exc.__class__.__name__)
+
+        threading.Thread(target=_work, daemon=True, name=f"stems-{uid}").start()
+
+    def _on_stems_progress(self, uid, frac, stage):
+        with self._route_to_uid(uid):
+            self._stems_status(uid, stage, frac)
+
+    def _finish_stems(self, uid, res, err):
+        with self._route_to_uid(uid):
+            self._stems_cancel = None
+            self._set_busy(False)
+            _, m = self.msgs.find_uid(uid)
+            if not m:
+                return
+            c = dict(m.get("card") or {})
+            if res is not None:
+                c.update(
+                    state="done",
+                    progress=1.0,
+                    stage="Done",
+                    error="",
+                    out_dir=res.get("out_dir") or c.get("out_dir", ""),
+                    stems=res.get("stems") or [],
+                    elapsed_s=res.get("elapsed_s") or 0.0,
+                    vram_peak_mb=res.get("vram_peak_mb") or 0.0,
+                    device=res.get("device") or "",
+                )
+            elif err == "stopped":
+                c.update(state="stopped", stage="Stopped", error="")
+            else:
+                c.update(state="error", stage="Failed", error=err or "Separation failed")
+            self.msgs.update_uid(uid, card=c)
+            self._persist()
+
+    def _on_stems_done(self, uid, res):
+        self._finish_stems(uid, res, "")
+
+    def _on_stems_failed(self, uid, err):
+        self._finish_stems(uid, None, err)
+
+    def _stems_card_by_uid(self, uid):
+        _, m = self.msgs.find_uid(uid)
+        return dict(m.get("card") or {}) if m else None
+
+    @Slot(str, str)
+    def updateStemsMixState(self, uid, state_json):
+        """Persist slider/solo/mute edits from StemsCard into the chat history."""
+        _, m = self.msgs.find_uid(uid)
+        if not m:
+            return
+        try:
+            patch = json.loads(state_json or "{}")
+        except Exception:
+            return
+        c = dict(m.get("card") or {})
+        if isinstance(patch.get("stems"), list):
+            c["stems"] = patch["stems"]
+        self.msgs.update_uid(uid, card=c)
+        self._persist()
+
+    @Slot(str, str)
+    def playStem(self, uid, stem_name):
+        c = self._stems_card_by_uid(uid)
+        if not c:
+            return
+        key = f"{uid}:{stem_name}"
+        for s in c.get("stems") or []:
+            if s.get("name") == stem_name and s.get("path") and Path(s["path"]).is_file():
+                try:
+                    self._stem_player.play(key, s["path"])
+                except Exception as exc:
+                    self.errorOccurred.emit(str(exc))
+                return
+
+    @Slot(str)
+    def playStemsSync(self, uid):
+        key = f"{uid}:__all__"
+        if self._stem_player.playing_key == key:
+            self._stem_player.stop()
+            return
+        c = self._stems_card_by_uid(uid)
+        if not c or not c.get("stems"):
+            return
+        stems_map = {s["name"]: s["path"] for s in c["stems"] if s.get("path")}
+        plan = {"stems": {s["name"]: {
+            "gain_db": s.get("gain_db", 0.0),
+            "pan": s.get("pan", 0.0),
+            "mute": bool(s.get("mute", False)),
+            "solo": bool(s.get("solo", False)),
+        } for s in c["stems"]}}
+
+        def _render_and_play():
+            try:
+                tmp = Path(tempfile.gettempdir()) / f"aigui-sync-{uid}.wav"
+                res = sg.render_mix(stems_map, plan, tmp, fmt="wav", normalize_master=False)
+                self._stem_player.play(key, res["path"], cleanup_path=res["path"])
+            except Exception as exc:
+                self.worker.stemsMixFailed.emit(uid, str(exc))
+
+        threading.Thread(target=_render_and_play, daemon=True, name=f"stems-sync-{uid}").start()
+
+    @Slot()
+    def stopStemPlayback(self):
+        self._stem_player.stop()
+
+    @Slot(str, str)
+    def exportStemsMix(self, uid, fmt):
+        c = self._stems_card_by_uid(uid)
+        if not c or not c.get("stems"):
+            return
+        p = self._plugins.get("stems")
+        fmt = (fmt or (p.get("export_format") if p is not None else "wav") or "wav").lower()
+        stems_map = {s["name"]: s["path"] for s in c["stems"] if s.get("path")}
+        plan = dict(c.get("last_plan") or {})
+        stems_cfg = dict(plan.get("stems") or {})
+        for s in c["stems"]:
+            name = s["name"]
+            cur = dict(stems_cfg.get(name) or {})
+            cur.update(
+                gain_db=s.get("gain_db", 0.0),
+                pan=s.get("pan", 0.0),
+                mute=bool(s.get("mute", False)),
+                solo=bool(s.get("solo", False)),
+            )
+            stems_cfg[name] = cur
+        plan["stems"] = stems_cfg
+        out_dir = Path(c.get("out_dir") or (STEMS / uid))
+        stamp = time.strftime("%H%M%S")
+        dest = out_dir / f"mix_{stamp}.{fmt}"
+
+        def _work():
+            try:
+                res = sg.render_mix(stems_map, plan, dest, fmt=fmt, normalize_master=True)
+                res["mode"] = "export"
+                self.worker.stemsMixDone.emit(uid, res)
+            except Exception as exc:
+                self.worker.stemsMixFailed.emit(uid, str(exc))
+
+        threading.Thread(target=_work, daemon=True, name=f"stems-export-{uid}").start()
+
+    @Slot(str, str)
+    def aiMixStems(self, uid, instruction):
+        c = self._stems_card_by_uid(uid)
+        if not c or not c.get("stems"):
+            return
+        p = self._plugins.get("stems")
+        mix_model = (p.get("mix_model") if p is not None else None) or sg.DEFAULT_MIX_MODEL
+        fmt = ((p.get("export_format") if p is not None else "wav") or "wav").lower()
+        stems_map = {s["name"]: s["path"] for s in c["stems"] if s.get("path")}
+        out_dir = Path(c.get("out_dir") or (STEMS / uid))
+        stamp = time.strftime("%H%M%S")
+        dest = out_dir / f"ai_mix_{stamp}.{fmt}"
+        ollama_url = getattr(self, "_url", None) or sg.OLLAMA_URL
+
+        self._stems_status(uid, f"AI Mix: analyzing stems & asking {mix_model}...", 0.2)
+        c["state"] = "mixing"
+        c["stage"] = f"AI Mix: analyzing stems & asking {mix_model}..."
+        self.msgs.update_uid(uid, card=c)
+
+        def _work():
+            try:
+                plan = sg.generate_ai_mix_plan(
+                    stems_map,
+                    model=mix_model,
+                    ollama_url=ollama_url,
+                    instruction=instruction or "",
+                )
+                self.worker.stemsProgress.emit(uid, 0.7, "AI Mix: rendering DSP mix...")
+                res = sg.render_mix(stems_map, plan, dest, fmt=fmt, normalize_master=True)
+                res["mode"] = "ai_mix"
+                res["plan"] = plan
+                self.worker.stemsMixDone.emit(uid, res)
+            except Exception as exc:
+                self.worker.stemsMixFailed.emit(uid, str(exc))
+
+        threading.Thread(target=_work, daemon=True, name=f"stems-aimix-{uid}").start()
+
+    def _on_stems_mix_done(self, uid, res):
+        with self._route_to_uid(uid):
+            _, m = self.msgs.find_uid(uid)
+            if m:
+                c = dict(m.get("card") or {})
+                c["state"] = "done"
+                c["stage"] = "Done"
+                plan = res.get("plan") or {}
+                if plan.get("stems"):
+                    c["last_plan"] = plan
+                    if res.get("mode") == "ai_mix":
+                        c["ai_summary"] = plan.get("summary") or ""
+                        new_stems = []
+                        for s in c.get("stems") or []:
+                            sc = dict(s)
+                            ps = plan["stems"].get(sc["name"]) or {}
+                            if "gain_db" in ps:
+                                sc["gain_db"] = ps["gain_db"]
+                            if "pan" in ps:
+                                sc["pan"] = ps["pan"]
+                            if "mute" in ps:
+                                sc["mute"] = bool(ps["mute"])
+                            new_stems.append(sc)
+                        c["stems"] = new_stems
+                self.msgs.update_uid(uid, card=c)
+
+            path = res.get("path") or ""
+            if path and Path(path).is_file():
+                mix_uid = uuid.uuid4().hex[:12]
+                title = Path(path).name
+                mode_label = "AI Mix (DSP)" if res.get("mode") == "ai_mix" else "Exported Mix"
+                summary = (res.get("plan") or {}).get("summary") or ""
+                meta_bits = [mode_label]
+                if res.get("lufs") is not None:
+                    meta_bits.append(f"{res['lufs']} LUFS")
+                if res.get("peak_db") is not None:
+                    meta_bits.append(f"Peak {res['peak_db']} dB")
+                mcard = {
+                    "state": "done",
+                    "title": title,
+                    "prompt": summary,
+                    "path": path,
+                    "url": QUrl.fromLocalFile(path).toString(),
+                    "duration": res.get("duration") or 0,
+                    "modeLabel": "  ·  ".join(meta_bits),
+                    "model": (res.get("plan") or {}).get("model") or "DSP",
+                    "label": "DSP Mixer",
+                }
+                self.msgs.append({"msgRole": "assistant", "kind": "music", "uid": mix_uid, "card": mcard,
+                                  "modelName": mode_label, "content": ""})
+            self._persist()
+
+    def _on_stems_mix_failed(self, uid, err):
+        with self._route_to_uid(uid):
+            _, m = self.msgs.find_uid(uid)
+            if m:
+                c = dict(m.get("card") or {})
+                if c.get("state") == "mixing":
+                    c["state"] = "done"
+                    c["stage"] = "Done"
+                    self.msgs.update_uid(uid, card=c)
+            self.errorOccurred.emit(f"Stem mix failed: {err}")
+
     # ---------- plugins (skills) ----------
     def _get_plugins(self):
         return self._plugins.describe(lambda n: QUrl.fromLocalFile(str(_icon(n))).toString() if n else "")
@@ -4747,6 +5213,11 @@ class Backend(QObject):
                     self._music_ensure_download()
                 else:
                     self._music_downloader.cancel()
+            if pid == "stems":
+                if on:
+                    self._stems_ensure_download()
+                else:
+                    self._stems_downloader.cancel()
             self.pluginsChanged.emit()
             self._save_settings()
 
@@ -4761,6 +5232,8 @@ class Backend(QObject):
                 self._video_ensure_download()
             if pid == "music" and key == "model" and self._plugins.enabled("music"):
                 self._music_ensure_download()
+            if pid == "stems" and key in ("model", "dereverb") and self._plugins.enabled("stems"):
+                self._stems_ensure_download()
             self.pluginsChanged.emit()
             self._save_settings()
 
