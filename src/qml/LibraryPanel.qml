@@ -205,36 +205,61 @@ QQC2.Popup {
 
     component Chip: QQC2.AbstractButton {
         id: chip
+        objectName: "libraryChip_" + value
         property string value
         property int count: 0
         readonly property bool on: lib.filter === value
-        implicitHeight: 30
-        implicitWidth: chipRow.implicitWidth + 24
+        padding: 0
+        leftPadding: 14
+        rightPadding: 14
+        topPadding: 6
+        bottomPadding: 6
+        implicitWidth: Math.ceil(chipLabel.implicitWidth + chipCount.implicitWidth + 6) + leftPadding + rightPadding
+        implicitHeight: Math.max(30, Math.ceil(Math.max(chipLabel.implicitHeight, chipCount.implicitHeight)) + topPadding + bottomPadding)
+        width: implicitWidth
+        height: chip.implicitHeight
         hoverEnabled: true
         onClicked: lib.filter = value
+        Accessible.name: chip.text + " " + chip.count
         background: Rectangle {
-            radius: 15
+            radius: height / 2
             color: chip.on ? Theme.accent : chip.hovered ? Theme.hover : Theme.chip
             border.width: 1
             border.color: chip.on ? Theme.accent : Theme.hairlineStrong
         }
-        contentItem: Row {
-            id: chipRow
-            spacing: 6
-            Text {
-                text: chip.text
-                color: lib.textMain
-                font.family: Theme.bodyFamily
-                font.pixelSize: 13
-                anchors.verticalCenter: parent.verticalCenter
-            }
-            Text {
-                text: chip.count
-                color: chip.on ? "#fcfcfc" : lib.textDim
-                opacity: 0.85
-                font.family: Theme.bodyFamily
-                font.pixelSize: 12
-                anchors.verticalCenter: parent.verticalCenter
+        contentItem: Item {
+            implicitWidth: chipRow.implicitWidth
+            implicitHeight: chipRow.implicitHeight
+            RowLayout {
+                id: chipRow
+                anchors.centerIn: parent
+                width: implicitWidth
+                height: implicitHeight
+                spacing: 6
+                Text {
+                    id: chipLabel
+                    text: chip.text
+                    color: lib.textMain
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 13
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.ceil(implicitWidth)
+                    Layout.preferredHeight: Math.ceil(implicitHeight)
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Text {
+                    id: chipCount
+                    text: String(chip.count)
+                    color: chip.on ? "#ffe3e5" : "#a8a8b0"
+                    font.family: Theme.bodyFamily
+                    font.pixelSize: 11
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.ceil(implicitWidth)
+                    Layout.preferredHeight: Math.ceil(implicitHeight)
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
         }
     }
@@ -270,8 +295,12 @@ QQC2.Popup {
                 Layout.fillWidth: true
                 spacing: 12
                 Rectangle {
+                    id: libraryHeaderIcon
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 40
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.minimumWidth: 40
+                    Layout.minimumHeight: 40
                     radius: 12
                     color: Theme.accentSoft
                     Image {
@@ -284,10 +313,15 @@ QQC2.Popup {
                     }
                 }
                 ColumnLayout {
+                    id: libraryHeaderText
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
                     spacing: 2
                     Text {
                         objectName: "libraryTitle"
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        verticalAlignment: Text.AlignVCenter
                         text: qsTr("Library")
                         color: lib.textMain
                         font.family: Theme.bodyFamily
@@ -297,6 +331,8 @@ QQC2.Popup {
                     Text {
                         objectName: "librarySubtitle"
                         Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        verticalAlignment: Text.AlignVCenter
                         text: {
                             const l = backend.library || {}
                             const t = l.title || qsTr("Untitled")
@@ -313,24 +349,58 @@ QQC2.Popup {
                 }
                 LibButton {
                     objectName: "libraryCloseButton"
+                    Layout.alignment: Qt.AlignVCenter
                     text: "×"
                     implicitWidth: 32
                     onClicked: lib.close()
                 }
             }
 
-            // Filters, search, sort
-            RowLayout {
+            // Filters, search, sort. The strip extends 4 px past the content on both sides and
+            // has the same inner padding, so the first chip lines up with the header and search
+            // field and its rounded border is never cut off.
+            Item {
                 Layout.fillWidth: true
-                spacing: 8
-                Chip { text: qsTr("All"); value: "all"; count: lib.countFor("all") }
-                Chip { text: qsTr("Images"); value: "images"; count: lib.countFor("images") }
-                Chip { text: qsTr("Video"); value: "video"; count: lib.countFor("video") }
-                Chip { text: qsTr("Audio"); value: "audio"; count: lib.countFor("audio") }
-                Chip { text: qsTr("Documents"); value: "documents"; count: lib.countFor("documents") }
-                Chip { text: qsTr("Folders"); value: "folders"; count: lib.countFor("folders") }
-                Chip { text: qsTr("Other"); value: "other"; count: lib.countFor("other") }
-                Item { Layout.fillWidth: true }
+                implicitHeight: filterRow.implicitHeight + 8
+                Flickable {
+                    id: filterScroll
+                    objectName: "libraryFilterScroll"
+                    anchors.fill: parent
+                    anchors.leftMargin: -4
+                    anchors.rightMargin: -4
+                    contentWidth: filterRow.implicitWidth + 8
+                    contentHeight: height
+                    clip: true
+                    interactive: contentWidth > width
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Row {
+                        id: filterRow
+                        x: 4
+                        y: 4
+                        spacing: 8
+                        height: implicitHeight
+                        Chip { text: qsTr("All"); value: "all"; count: lib.countFor("all") }
+                        Chip { text: qsTr("Images"); value: "images"; count: lib.countFor("images") }
+                        Chip { text: qsTr("Video"); value: "video"; count: lib.countFor("video") }
+                        Chip { text: qsTr("Audio"); value: "audio"; count: lib.countFor("audio") }
+                        Chip { text: qsTr("Documents"); value: "documents"; count: lib.countFor("documents") }
+                        Chip { text: qsTr("Folders"); value: "folders"; count: lib.countFor("folders") }
+                        Chip { text: qsTr("Other"); value: "other"; count: lib.countFor("other") }
+                    }
+                    WheelHandler {
+                        enabled: filterScroll.contentWidth > filterScroll.width
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: function(event) {
+                            const px = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.pixelDelta.y
+                            const delta = px !== 0 ? px
+                                        : (event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y) / 2
+                            const maxX = Math.max(0, filterScroll.contentWidth - filterScroll.width)
+                            filterScroll.contentX = Math.max(0, Math.min(maxX, filterScroll.contentX - delta))
+                        }
+                    }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
