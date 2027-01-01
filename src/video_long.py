@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import re
 import shutil
 import time
@@ -18,6 +19,7 @@ from pathlib import Path
 import video_gen as vg
 
 MAX_SECONDS = 600.0          # 10 minutes
+SHORT_SECONDS = 3.0          # short clip, GIF or loop without an explicit length
 LONG_THRESHOLD = 30.0        # longer than the longest single setting: scenario + scenes
 SCENE_SECONDS = 10.0         # one scenario scene; rendered as two 5 s model passes
 PASS_SECONDS = vg.SEGMENT_SECONDS
@@ -123,17 +125,34 @@ def resolve_duration(text, setting, is_edit=False):
             return MAX_SECONDS, f"Requested {fmt_seconds(asked)}, limited to {fmt_seconds(MAX_SECONDS)}"
         return asked, ""
     s = str(setting if setting is not None else "").strip().lower()
-    if s in ("auto", "match", ""):
-        return 3.0, ""
-    try:
-        v = float(s)
-    except ValueError:
-        v = 3.0
-    return min(max(v, 0.5), MAX_SECONDS), ""
+    v = 3.0 if s in ("auto", "match", "") else float(vg.positive(s, vg.DEFAULT_SECONDS))
+    v = min(max(v, 0.5), MAX_SECONDS)
+    if not is_edit and wants_short_clip(text):
+        return min(v, SHORT_SECONDS), ""
+    return v, ""
+
+
+_SHORT_RE = re.compile(
+    r"\bgifs?\b|\bloop(?:s|ed|ing)?\b"
+    r"|\bshort\s+(?:(?:animated|pixel(?:ated)?|8[- ]bit|retro|2d|3d)\s+)*"
+    r"(?:animation|sequence|clip|video|scene|shot|movie|film)s?\b"
+    r"|\b(?:make|keep)\s+(?:it|this|the (?:video|clip|animation))\s+(?:very\s+)?short\b"
+    r"|\b(?:brief|quick)\s+(?:animation|clip|video|sequence)\b"
+    r"|\bгиф\w*"
+    r"|\bкоротк\w*\s+(?:анимаци\w*|видео\w*|ролик\w*|клип\w*|гиф\w*)"
+    r"|\bзацикл\w*|\bциклич\w*|\bлуп\w*",
+    re.I)
+
+
+def wants_short_clip(text):
+    """The user asks for a short animation, a GIF or a looping clip without giving a length."""
+    t = (text or "").lower().replace("ё", "е")
+    t = re.sub(r"\b(?:not|no|without|don't|do not|не)\s+(?:a\s+)?(?:loop(?:s|ed|ing)?|gif)\b", "", t)
+    return bool(_SHORT_RE.search(t))
 
 
 def fmt_seconds(s):
-    s = float(s)
+    s = float(vg.positive(s, vg.DEFAULT_SECONDS))
     if s >= 60:
         m = int(s // 60)
         r = s - m * 60
@@ -149,7 +168,9 @@ def plan_scenes(target, scene=SCENE_SECONDS, fade=FADE_SECONDS):
     Scenes are joined with crossfades, so the rendered material must be target + fade*(n-1).
     Returns a list of rendered scene lengths (seconds).
     """
-    target = float(target)
+    target = float(vg.positive(target, vg.DEFAULT_SECONDS))
+    scene = float(vg.positive(scene, SCENE_SECONDS))
+    fade = float(FADE_SECONDS if fade is None else fade)
     if target <= PASS_SECONDS:
         return [target]
     n = max(2, int(math.ceil((target + fade) / (scene + fade) - 1e-9)))
@@ -168,13 +189,15 @@ def plan_scenes(target, scene=SCENE_SECONDS, fade=FADE_SECONDS):
 
 def scene_passes(length, pass_s=PASS_SECONDS):
     """Model passes for one scene: list of pass lengths (<= pass_s)."""
-    length = float(length)
+    length = float(vg.positive(length, PASS_SECONDS))
+    pass_s = float(vg.positive(pass_s, PASS_SECONDS))
     k = max(1, int(math.ceil(length / pass_s - 1e-9)))
     return [pass_s] * k
 
 
 def xfade_length(lengths, fade=FADE_SECONDS):
-    lengths = list(lengths)
+    lengths = [float(vg.positive(x, 0)) for x in (lengths or [])]
+    fade = float(FADE_SECONDS if fade is None else fade)
     if not lengths:
         return 0.0
     return sum(lengths) - fade * (len(lengths) - 1)
@@ -329,7 +352,7 @@ def scenario_text(scenes):
 # ------------------------------------------------------------------ rendering
 
 def fmt_eta(sec):
-    sec = int(max(0, sec))
+    sec = int(max(0, sec or 0))
     if sec >= 3600:
         return f"{sec // 3600} h {(sec % 3600) // 60} min"
     if sec >= 60:
@@ -352,6 +375,8 @@ def _valid_clip(path):
 
 def fit_length(src, dest, target, fps, cancel=None):
     """Trim or pad (clone the last frame) so dest lasts exactly target seconds."""
+    target = float(vg.positive(target, vg.DEFAULT_SECONDS))
+    fps = vg._fps_text(fps)
     frames = int(round(float(target) * fps))
     vg._run_ffmpeg(["-i", str(src), "-vf",
                     f"fps={fps},tpad=stop_mode=clone:stop_duration={float(target) + 2:.3f},"
@@ -366,7 +391,10 @@ def render_long(prompt, dest, target, model_id, style="default", mode="t2v", ima
                 on_scenario=None, user_request="", chat_model="", context="", free_for_llm=None):
     """Render a long video as chained scenes. Work files stay in work_dir (resume after a crash)."""
     info = vg.model_info(model_id)
-    fps = info["fps"]
+    fps = vg.fps_of(info)
+    target = float(vg.positive(target, vg.DEFAULT_SECONDS))
+    if seed is None:
+        seed = random.randint(0, 2**31 - 1)
     dest = Path(dest)
     work = Path(work_dir or dest.parent / (dest.stem + "_scenes"))
     work.mkdir(parents=True, exist_ok=True)
@@ -385,7 +413,7 @@ def render_long(prompt, dest, target, model_id, style="default", mode="t2v", ima
         if on_progress:
             on_progress(frac, stage)
 
-    if manifest.get("scenes") and len(manifest["scenes"]) == n and abs(float(manifest.get("target", 0)) - target) < 0.01:
+    if manifest.get("scenes") and len(manifest["scenes"]) == n and abs(float(vg.positive(manifest.get("target"), 0)) - target) < 0.01:
         scenes = manifest["scenes"]
         if on_scenario:
             on_scenario(scenario_text(scenes), bool(manifest.get("written")))
@@ -483,7 +511,7 @@ def render_long(prompt, dest, target, model_id, style="default", mode="t2v", ima
         base_done = idx / total_passes
 
         def cb(frac, st, idx=idx):
-            f = max(0.0, min(1.0, float(frac)))
+            f = max(0.0, min(1.0, float(frac or 0)))
             overall = (idx + f) / total_passes * 0.96
             eta = None
             if pass_times:
@@ -538,7 +566,7 @@ def render_long(prompt, dest, target, model_id, style="default", mode="t2v", ima
     else:
         fit_length(stitched, out, target, fps, cancel)
     if style == "pixel":
-        vg.pixelate(out, out, None)
+        vg.pixelate(out, out, cancel=None)
     manifest["finished"] = not stopped
     manifest["output"] = str(out)
     _atomic_json(manifest_path, manifest)

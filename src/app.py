@@ -4511,6 +4511,7 @@ class Backend(QObject):
         dest = VIDEOS / f"{uid}.mp4"
         labels = {"t2v": "Text to video", "i2v": "Image to video", "v2v": "Video restyle", "edit": "Video edit"}
         info = vg.model_info(job["model"])
+        job["seconds"] = float(vg.positive(job.get("seconds"), vg.DEFAULT_SECONDS))
         card = {"prompt": job["prompt"], "path": str(dest), "url": "", "poster": "", "posterUrl": "",
                 "model": job["model"], "label": "ffmpeg" if job["kind"] == "edit" else info["label"],
                 "mode": job["kind"], "modeLabel": labels[job["kind"]],
@@ -4565,7 +4566,7 @@ class Backend(QObject):
             self.worker.videoScenario.emit(uid, text, bool(written))
 
         work = Path(dest).parent / f"{Path(dest).stem}_scenes"
-        res = vl.render_long(used, dest, float(job["seconds"]), model_id=job["model"], style=job["style"],
+        res = vl.render_long(used, dest, float(vg.positive(job.get("seconds"), vg.DEFAULT_SECONDS)), model_id=job["model"], style=job["style"],
                              mode=job["kind"], image_path=job["image"], strength=job["strength"],
                              on_progress=prog, cancel=cancel, work_dir=work, on_scenario=on_scenario,
                              user_request=job.get("request") or job["prompt"], chat_model=chat_model,
@@ -4574,6 +4575,7 @@ class Backend(QObject):
         return res
 
     def _run_video_job(self, job):
+        job["seconds"] = float(vg.positive(job.get("seconds"), vg.DEFAULT_SECONDS))
         uid, dest, cancel = job["uid"], Path(job["dest"]), self._video_cancel
         w = self.worker
         visual_enabled = self._chat_preparation_enabled()
@@ -4592,7 +4594,7 @@ class Backend(QObject):
                                   cancel=cancel, on_progress=prog,
                                   extra_videos=job.get("extra_videos") or [], audio_path=job.get("audio") or "")
                     res = {"path": str(dest), **vg.probe(dest)}
-                elif job["kind"] in ("t2v", "i2v") and float(job["seconds"]) > vl.LONG_THRESHOLD:
+                elif job["kind"] in ("t2v", "i2v") and float(vg.positive(job.get("seconds"), vg.DEFAULT_SECONDS)) > vl.LONG_THRESHOLD:
                     res = self._render_long_video(job, dest, cancel, prog, visual_enabled, visual_vram)
                     used, enhanced = res.pop("_used"), res.pop("_enhanced")
                 else:

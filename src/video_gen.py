@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -122,6 +123,32 @@ class VideoError(RuntimeError):
 
 class VideoCancelled(VideoError):
     pass
+
+
+DEFAULT_SECONDS = 3.0
+
+
+def positive(value, default):
+    """A finite positive number, or default when the value is missing or invalid."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v) or v <= 0:
+        return default
+    if isinstance(default, int) and v.is_integer():
+        return int(v)
+    return v
+
+
+def fps_of(info):
+    default = 24 if (info or {}).get("id", "ltx-2b") == "ltx-2b" else 16
+    return _fps_text((info or {}).get("fps"), default)
+
+
+def _fps_text(fps, default=24):
+    v = float(positive(fps, default))
+    return int(v) if v.is_integer() else v
 
 
 def model_info(model_id):
@@ -372,8 +399,8 @@ def negative_prompt(style):
 
 def frame_count(model_id, seconds):
     info = model_info(model_id)
-    seconds = float(seconds)
-    raw = int(round(seconds * info["fps"]))
+    seconds = float(positive(seconds, DEFAULT_SECONDS))
+    raw = int(round(seconds * fps_of(info)))
     step = 8 if info["id"] == "ltx-2b" else 4
     n = max(1, -(-(raw - 1) // step))  # round up to step*n + 1
     return n * step + 1
@@ -388,7 +415,7 @@ def target_size(model_id, src_width=0, src_height=0):
     not centre-cropped down to a horizontal strip. Both sizes stay divisible by 32 (LTX) and 16 (Wan).
     """
     info = model_info(model_id)
-    w, h = int(info["width"]), int(info["height"])
+    w, h = int(positive(info.get("width"), 768)), int(positive(info.get("height"), 512))
     try:
         sw, sh = int(src_width or 0), int(src_height or 0)
     except (TypeError, ValueError):
@@ -445,7 +472,7 @@ def vace_control_strength(strength):
 # ------------------------------------------------------------------ workflows
 
 def _save_tail(wf, images_node, fps, prefix):
-    wf["90"] = {"class_type": "CreateVideo", "inputs": {"images": [images_node, 0], "fps": float(fps)}}
+    wf["90"] = {"class_type": "CreateVideo", "inputs": {"images": [images_node, 0], "fps": float(positive(fps, 24))}}
     wf["91"] = {"class_type": "SaveVideo", "inputs": {"video": ["90", 0], "filename_prefix": prefix,
                                                      "format": "mp4", "codec": "h264"}}
     return wf
@@ -454,7 +481,11 @@ def _save_tail(wf, images_node, fps, prefix):
 def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_name="", denoise=0.6,
                  prefix="aigui_video/ltx", width=None, height=None):
     info = MODELS["ltx-2b"]
-    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
+    w = int(positive(width, positive(info.get("width"), 768)))
+    h = int(positive(height, positive(info.get("height"), 512)))
+    fps = fps_of(info)
+    if seed is None:
+        seed = 0
     length = frame_count("ltx-2b", seconds)
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": LTX_CKPT}},
@@ -482,7 +513,7 @@ def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_
         wf["5"] = {"class_type": "LTXVConditioning", "inputs": {"positive": ["3", 0], "negative": ["4", 0],
                                                                "frame_rate": float(fps)}}
         pos, neg, latent = ["5", 0], ["5", 1], ["6", 0]
-        denoise = float(denoise)
+        denoise = float(denoise) if denoise is not None else DEFAULT_V2V_STRENGTH
     else:
         wf["5"] = {"class_type": "LTXVConditioning", "inputs": {"positive": ["3", 0], "negative": ["4", 0],
                                                                "frame_rate": float(fps)}}
@@ -508,7 +539,11 @@ def ltx_workflow(prompt, style, seconds, seed, mode="t2v", image_name="", video_
 def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denoise=0.65,
                  prefix="aigui_video/wan", width=None, height=None):
     info = MODELS["wan-1.3b"]
-    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
+    w = int(positive(width, positive(info.get("width"), 768)))
+    h = int(positive(height, positive(info.get("height"), 512)))
+    fps = fps_of(info)
+    if seed is None:
+        seed = 0
     length = frame_count("wan-1.3b", seconds)
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_UNET, "weight_dtype": "default"}},
@@ -525,7 +560,7 @@ def wan_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", denois
                                                           "width": w, "height": h, "crop": "center"}}
         wf["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["22", 0], "vae": ["12", 0]}}
         latent = ["6", 0]
-        denoise = float(denoise)
+        denoise = float(denoise) if denoise is not None else 0.65
     else:
         # Wan 2.1 T2V: the official ComfyUI template uses an empty Hunyuan/Wan latent and feeds the
         # plain text conditioning straight into KSampler (WanImageToVideo is the I2V conditioning node).
@@ -551,7 +586,11 @@ def wan_vace_workflow(prompt, style, seconds, seed, mode="t2v", video_name="", s
     `strength` is the UI restyle strength and is mapped to the VACE control strength.
     """
     info = MODELS["wan-vace-1.3b"]
-    w, h, fps = int(width or info["width"]), int(height or info["height"]), info["fps"]
+    w = int(positive(width, positive(info.get("width"), 768)))
+    h = int(positive(height, positive(info.get("height"), 512)))
+    fps = fps_of(info)
+    if seed is None:
+        seed = 0
     length = frame_count("wan-vace-1.3b", seconds)
     wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": WAN_VACE_UNET, "weight_dtype": "default"}},
@@ -625,7 +664,7 @@ def probe(path):
 def prepare_source_video(path, model_id, seconds):
     """Cut the attached video to the clip length and resample it to the model's fps."""
     info = model_info(model_id)
-    fps = info["fps"]
+    fps = fps_of(info)
     frames = frame_count(model_id, seconds)
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     name = f"aigui_src_{uuid.uuid4().hex[:8]}.mp4"
@@ -867,7 +906,9 @@ def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=3, m
     ig.unload_ollama()
     if cancel is not None and cancel.is_set():
         raise VideoCancelled("cancelled")
-    seconds = float(seconds)
+    seconds = float(positive(seconds, DEFAULT_SECONDS))
+    if strength is None:
+        strength = DEFAULT_V2V_STRENGTH if mode == "v2v" else 0.6
     if seconds > SEGMENT_SECONDS and mode != "v2v":
         return generate_chained(prompt, dest, model_id, style, seconds, mode, image_path, strength, seed, base,
                                 on_progress, cancel)
@@ -888,7 +929,8 @@ def generate(prompt, dest, model_id=DEFAULT_MODEL, style="default", seconds=3, m
 
 def plan_segments(seconds, segment=SEGMENT_SECONDS):
     """Split a duration into segments of at most `segment` seconds; the last one takes the remainder."""
-    seconds = float(seconds)
+    seconds = float(positive(seconds, DEFAULT_SECONDS))
+    segment = float(positive(segment, SEGMENT_SECONDS))
     if seconds <= segment:
         return [seconds]
     n = int(-(-seconds // segment))
@@ -924,6 +966,7 @@ def extract_last_frame(video, dest, cancel=None):
 
 def concat_drop_first(segments, dest, fps, cancel=None):
     """Concatenate LTX segments, dropping the duplicated first frame of segments 2..N."""
+    fps = _fps_text(fps)
     args, parts = [], []
     for i, seg in enumerate(segments):
         args += ["-i", str(seg)]
@@ -940,6 +983,8 @@ def concat_drop_first(segments, dest, fps, cancel=None):
 
 def xfade_segments(segments, dest, fps, fade=XFADE_SECONDS, cancel=None):
     """Stitch Wan segments with a smooth fade of `fade` seconds between neighbours."""
+    fps = _fps_text(fps)
+    fade = positive(fade, XFADE_SECONDS)
     if len(segments) == 1:
         shutil.copy2(segments[0], dest)
         return Path(dest)
@@ -965,7 +1010,7 @@ def xfade_segments(segments, dest, fps, fade=XFADE_SECONDS, cancel=None):
 
 
 def stitch_segments(model_id, segments, dest, cancel=None):
-    fps = model_info(model_id)["fps"]
+    fps = fps_of(model_info(model_id))
     if len(segments) == 1:
         shutil.copy2(segments[0], dest)
         return Path(dest)
@@ -985,6 +1030,8 @@ def generate_chained(prompt, dest, model_id, style, seconds, mode, image_path, s
     info = model_info(model_id)
     dest = Path(dest)
     parts = plan_segments(seconds)
+    if seed is None:
+        seed = random.randint(0, 2**31 - 1)
     n = len(parts)
     work = dest.parent / f"{dest.stem}_segments_{uuid.uuid4().hex[:6]}"
     work.mkdir(parents=True, exist_ok=True)
@@ -1039,7 +1086,7 @@ def generate_chained(prompt, dest, model_id, style, seconds, mode, image_path, s
         if style == "pixel":
             if on_progress:
                 on_progress(0.98, "Sharpening pixel art")
-            pixelate(out, out, None)
+            pixelate(out, out, cancel=None)
         return {"path": str(out), "model": model_id, "label": info["label"], "seed": seed,
                 "elapsed_s": round(time.time() - t0, 1), "mode": mode, "segments": len(segments),
                 "planned_segments": n, "partial": stopped, "stopped": stopped, **probe(out)}
@@ -1080,7 +1127,9 @@ def pixelate(src, dest, block=6, colors=32, cancel=None):
     """Crisp pixel-art look: downscale with nearest neighbour, limit the palette, upscale back with nearest."""
     src, dest = Path(src), Path(dest)
     info = probe(src)
-    w, h = info["width"] or 768, info["height"] or 512
+    w, h = int(positive(info.get("width"), 768)), int(positive(info.get("height"), 512))
+    block = max(1, int(positive(block, 6)))
+    colors = max(2, min(256, int(positive(colors, 32))))
     sw, sh = max(16, w // block), max(16, h // block)
     tmp = dest.with_name(dest.stem + ".pixel.tmp.mp4")
     vf = (f"scale={sw}:{sh}:flags=neighbor,split[a][b];[b]palettegen=max_colors={colors}[p];"
