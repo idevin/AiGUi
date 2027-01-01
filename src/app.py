@@ -35,6 +35,7 @@ import video_gen as vg  # noqa: E402
 import music_gen as mg  # noqa: E402
 import stems_gen as sg  # noqa: E402
 import library  # noqa: E402
+import stems_mix as sm  # noqa: E402
 import prompt_enhancer as pe  # noqa: E402
 import chat_topic as ct  # noqa: E402
 import pdf_export  # noqa: E402
@@ -453,6 +454,7 @@ class Worker(QObject):
     stemsMixDone = Signal(str, object)
     stemsMixFailed = Signal(str, str)
     stemsPlayingSignal = Signal(str)
+    stemsEnhanceDone = Signal(str, int, bool, str, str)
     enhanceDone = Signal(int, bool, str, str)  # token, ok, text, error
     editEnhanceDone = Signal(int, bool, str, str)  # token, ok, text, error (inline message editor)
     indexProgress = Signal(str, int, int, str)  # uid, done, total, stage
@@ -850,7 +852,7 @@ def setup_tray(app, backend, window):
         return None
 
 
-STEMS_ACTIVE_STATES = ("separating", "starting", "downloading", "generating", "mixing", "exporting", "queued")
+STEMS_ACTIVE_STATES = ("separating", "starting", "downloading", "generating", "mixing", "exporting", "queued", "remixing", "enhancing")
 
 
 class Backend(QObject):
@@ -979,6 +981,8 @@ class Backend(QObject):
         self.worker.stemsMixDone.connect(self._on_stems_mix_done)
         self.worker.stemsMixFailed.connect(self._on_stems_mix_failed)
         self.worker.stemsPlayingSignal.connect(self._on_stems_playing)
+        self.worker.stemsEnhanceDone.connect(self._on_stems_enhance_done)
+        self._stems_enhance = {}
         self._stems_cancel = None
         self._stems_waiting = None
         self._stems_playing = ""
@@ -2482,6 +2486,24 @@ class Backend(QObject):
         self._get("/api/version", done)
 
     @Slot()
+    def refreshPluginModels(self):
+        """Re-read /api/tags so skill settings dropdowns list the currently installed models."""
+        def done(r):
+            if r.error() != QNetworkReply.NetworkError.NoError:
+                return
+            try:
+                models = json.loads(bytes(r.readAll()).decode()).get("models", [])
+            except Exception:
+                return
+            self._ollama_model_caps = {(m.get("name") or m.get("model") or ""): list(m.get("capabilities") or [])
+                                       for m in models if isinstance(m, dict)}
+            names = sorted(n for n in self._ollama_model_caps if n)
+            if names:
+                self._models = names
+                self.modelsChanged.emit()
+            self.pluginsChanged.emit()
+        self._get("/api/tags", done)
+
     def refreshModels(self):
         def done(r):
             if r.error() != QNetworkReply.NetworkError.NoError:
@@ -5252,8 +5274,9 @@ class Backend(QObject):
                 c = dict(m.get("card") or {})
                 stage = "Stopped"
                 if c.get("stems"):
-                    stage = "Export stopped" if (job and job["kind"] == "export") or c.get("state") == "exporting" \
-                        else "AI Mix stopped"
+                    kind = (job or {}).get("kind")
+                    stage = {"export": "Export stopped", "remix": "Remix stopped",
+                             "enhancing": "Enhance stopped"}.get(kind, "AI Mix stopped")
                 c.update(state="stopped", stage=stage, error="", interrupted=False)
                 self.msgs.update_uid(uid, card=c)
             self._stems_release(uid)
@@ -5413,20 +5436,10 @@ class Backend(QObject):
         notice = ""
         remix_mode = ""
         if wants_remix:
-            try:
-                if src_type == "audio" and self._plugins.enabled("music"):
-                    music_text = text if re.search(r"remix|ремикс", text, re.I) else "remix " + text
-                    remix_job = self._maybe_music_turn(music_text, _source=str(src_path), _capture=True) or None
-            except Exception as exc:
-                notice = f"The Music remix could not be prepared: {exc or exc.__class__.__name__}. "
-            if remix_job:
-                remix_mode = "music"
-                notice = "Separating stems first. Then the Music skill will remix the original track."
-            else:
-                remix_mode = "ai_mix"
-                reason = "the Music skill is disabled" if not self._plugins.enabled("music") else \
-                    "a Music remix is not available for this file"
-                notice += f"Separating stems first. Then an AI mix of the stems will be created, because {reason}."
+            # The remix is built from the separated stems (tempo, pitch, filters, effects),
+            # never generated as an unrelated new track, and keeps the source length.
+            remix_mode = "stems_remix"
+            notice = "Separating stems first. Then a remix will be built from these stems."
         card = {
             "state": "separating",
             "title": Path(src_path).name,
@@ -5591,25 +5604,11 @@ class Backend(QObject):
             self._stems_release(uid)
             if res is not None and spec.get("remix_mode"):
                 try:
-                    if spec["remix_mode"] == "music" and self._plugins.enabled("music"):
-                        self._start_music(dict(spec["remix_job"]))
-                        notice = "Stems are ready. The Music remix of the original track was started as a separate card."
-                    else:
-                        self.aiMixStems(uid, "Create a fresh, distinctive mix of these stems. " + spec.get("request", ""))
-                        notice = "Stems are ready. The Music remix was not run; an AI mix of the separated stems was started instead."
+                    _, cur = self._stems_message(uid)
+                    self._start_stems_mix(uid, dict(cur["card"]), instruction=spec.get("request", ""), remix=True)
+                    notice = "Stems are ready. Building a remix from these stems…"
                 except Exception as exc:
                     notice = f"Stems are ready. The remix could not be started: {exc or exc.__class__.__name__}"
-                    if spec["remix_mode"] == "music" and getattr(self, "_music_cancel", None) is not None:
-                        try:
-                            self._music_cancel.set()
-                        finally:
-                            self._music_cancel = None
-                            self._music_waiting = None
-                        for item in list(self.msgs.items):
-                            mc = item.get("card") or {}
-                            if item.get("kind") == "music" and mc.get("state") == "generating":
-                                self.msgs.update_uid(item["uid"], card=dict(mc, state="error", error=str(exc)))
-                        self._set_busy(False)
                 _, updated = self._stems_message(uid)
                 if updated:
                     self.msgs.update_uid(uid, card=dict(updated["card"], notice=notice))
@@ -5691,11 +5690,23 @@ class Backend(QObject):
 
         threading.Thread(target=_render_and_play, daemon=True, name=f"stems-sync-{uid}").start()
 
+    @Slot(str)
+    def playStemsMix(self, uid):
+        c = self._stems_card_by_uid(uid)
+        if c and c.get("mix_path") and Path(c["mix_path"]).is_file():
+            try:
+                self._stem_player.play(f"{uid}:__mix__", c["mix_path"])
+            except Exception as exc:
+                self.errorOccurred.emit(str(exc))
+
     @Slot()
     def stopStemPlayback(self):
         self._stem_player.stop()
 
-    def _start_stems_mix(self, uid, c, instruction=None, fmt=""):
+    def _stems_labels(self, c):
+        return {st.get("name"): st.get("label") for st in c.get("stems") or [] if st.get("label")}
+
+    def _start_stems_mix(self, uid, c, instruction=None, fmt="", remix=False):
         if self._busy or uid in self._stems_registry():
             self.errorOccurred.emit("Wait for the current task to finish or stop it before mixing or exporting stems.")
             return
@@ -5703,11 +5714,11 @@ class Backend(QObject):
         fmt = (fmt or (p.get("export_format") if p is not None else "wav") or "wav").lower()
         stems_map = {st["name"]: st["path"] for st in c["stems"] if st.get("path")}
         out_dir = Path(c.get("out_dir") or (STEMS / uid))
-        ai = instruction is not None
-        stamp = time.strftime("%H%M%S") + "_" + uuid.uuid4().hex[:6]
-        dest = out_dir / f"{'ai_mix' if ai else 'mix'}_{stamp}.{fmt}"
+        ai = instruction is not None and not remix
+        mode = "remix" if remix else ("ai_mix" if ai else "export")
         mix_model = (p.get("mix_model") if p is not None else None) or sg.DEFAULT_MIX_MODEL
         ollama_url = getattr(self, "_url", None) or sg.OLLAMA_URL
+        source = c.get("source") or ""
 
         plan = dict(c.get("last_plan") or {})
         stems_cfg = dict(plan.get("stems") or {})
@@ -5718,43 +5729,135 @@ class Backend(QObject):
             stems_cfg[st["name"]] = cur
         plan["stems"] = stems_cfg
 
-        live = self._stems_new_job(uid, "ai_mix" if ai else "export")
+        live = self._stems_new_job(uid, mode)
         cancel, token = live["cancel"], live["token"]
-        stage = f"AI Mix: analyzing stems & asking {mix_model}..." if ai else "Exporting mix..."
-        c = dict(c, state="mixing" if ai else "exporting", stage=stage, progress=0.2 if ai else 0.1,
+        stage = {"remix": f"Remix: planning from stems with {mix_model}...",
+                 "ai_mix": f"AI Mix: analyzing stems & asking {mix_model}..."}.get(mode, "Exporting mix...")
+        state = {"remix": "remixing", "ai_mix": "mixing"}.get(mode, "exporting")
+        c = dict(c, state=state, stage=stage, progress=0.2 if mode != "export" else 0.1,
                  error="", mix_error="", interrupted=False)
         self.msgs.update_uid(uid, card=c)
+        labels = self._stems_labels(c)
+        frames_hint = int(c.get("source_frames") or 0)
 
         def _work():
+            mix_dir = None
             try:
-                render_plan = plan
-                if ai:
-                    render_plan = sg.generate_ai_mix_plan(
-                        stems_map, model=mix_model, ollama_url=ollama_url,
-                        instruction=instruction or "", cancel=cancel)
-                if cancel.is_set():
-                    return
-                if ai:
-                    self.worker.stemsProgress.emit(uid, 0.7, token + "\x1f" + "AI Mix: rendering DSP mix...")
-                res = sg.render_mix(stems_map, render_plan, dest, fmt=fmt, normalize_master=True)
+                if frames_hint > 0:
+                    target, _sr = frames_hint, None
+                else:
+                    target, _sr = sm.source_frames(source, stems_map)
+                mix_dir, n = sm.next_mix_dir(out_dir)
+                if remix:
+                    rplan = sm.plan_remix(stems_map, instruction or "", model=mix_model,
+                                          ollama_url=ollama_url, cancel=cancel)
+                    if cancel.is_set():
+                        raise sg.StemsCancelled("cancelled")
+                    self.worker.stemsProgress.emit(uid, 0.45, token + "\x1f" + "Remix: processing stems...")
+
+                    def prog(f, st):
+                        if not cancel.is_set():
+                            self.worker.stemsProgress.emit(uid, float(f), token + "\x1f" + str(st))
+                    res = sm.render_remix_bundle(stems_map, rplan, mix_dir, target_frames=target, fmt=fmt,
+                                                 labels=labels, cancel=cancel, on_progress=prog)
+                    res["plan"] = dict(res.get("plan") or {}, summary=(res.get("plan") or {}).get("summary", ""))
+                else:
+                    render_plan = plan
+                    if ai:
+                        render_plan = sg.generate_ai_mix_plan(
+                            stems_map, model=mix_model, ollama_url=ollama_url,
+                            instruction=instruction or "", cancel=cancel)
+                    if cancel.is_set():
+                        raise sg.StemsCancelled("cancelled")
+                    if ai:
+                        self.worker.stemsProgress.emit(uid, 0.7, token + "\x1f" + "AI Mix: rendering DSP mix and processed stems...")
+                    res = sm.render_mix_bundle(stems_map, render_plan, mix_dir, target_frames=target, fmt=fmt,
+                                               normalize_master=True, labels=labels, cancel=cancel)
+                    if ai:
+                        res["plan"] = render_plan
+                    else:
+                        res["plan"] = dict(render_plan, summary="")
                 if not isinstance(res, dict) or not res.get("path") or not Path(res["path"]).is_file():
                     raise sg.StemsError("The mixer finished without producing an audio file.")
-                res = dict(res, mode="ai_mix" if ai else "export", _stems_token=token)
-                if ai:
-                    res["plan"] = render_plan
+                res = dict(res, mode=mode, mix_index=n, source=source, _stems_token=token)
                 if cancel.is_set():
-                    Path(res["path"]).unlink(missing_ok=True)
-                    return
+                    raise sg.StemsCancelled("cancelled")
                 self.worker.stemsMixDone.emit(uid, res)
             except Exception as exc:
+                if mix_dir is not None:
+                    shutil.rmtree(mix_dir, ignore_errors=True)
                 if not cancel.is_set():
                     self.worker.stemsMixFailed.emit(uid, token + "\x1f" + (str(exc) or exc.__class__.__name__))
 
         try:
-            threading.Thread(target=_work, daemon=True, name=f"stems-{'aimix' if ai else 'export'}-{uid}").start()
+            threading.Thread(target=_work, daemon=True, name=f"stems-{mode}-{uid}").start()
         except Exception as exc:
             self._on_stems_mix_failed(uid, token + "\x1f" + f"Could not start mixer: {exc or exc.__class__.__name__}")
         self._persist()
+
+    # ---- AI Mix instruction enhancer (wand) ----
+    @Slot(str, str)
+    def enhanceStemsMix(self, uid, text):
+        draft = (text or "").strip()
+        if not draft or uid in self._stems_enhance:
+            return
+        _, m = self._stems_message(uid)
+        if not m:
+            return
+        c = dict(m.get("card") or {})
+        if c.get("state") in STEMS_ACTIVE_STATES:
+            return
+        p = self._plugins.get("stems")
+        mix_model = (p.get("mix_model") if p is not None else None) or sg.DEFAULT_MIX_MODEL
+        ollama_url = getattr(self, "_url", None) or None
+        live = self._stems_new_job(uid, "enhancing")
+        cancel = live["cancel"]
+        self._stems_enhance[uid] = {"cancel": cancel, "prev": c.get("state") or "done", "draft": draft}
+        self.msgs.update_uid(uid, card=dict(c, state="enhancing", stage="Enhancing mix instruction…",
+                                            progress=0.0, enhance_error=""))
+
+        def job():
+            try:
+                out = sm.enhance_mix_instruction(draft, mix_model, cancel=cancel, base=ollama_url)
+                self.worker.stemsEnhanceDone.emit(uid, id(cancel), True, out, "")
+            except pe.EnhanceCancelled:
+                self.worker.stemsEnhanceDone.emit(uid, id(cancel), False, "", "cancelled")
+            except Exception as exc:
+                self.worker.stemsEnhanceDone.emit(uid, id(cancel), False, "", str(exc) or exc.__class__.__name__)
+        threading.Thread(target=job, daemon=True, name=f"stems-enhance-{uid}").start()
+
+    @Slot(str)
+    def cancelStemsMixEnhance(self, uid):
+        job = self._stems_enhance.get(uid)
+        if job is None:
+            return
+        with self._route_to_uid(uid):
+            self._stop_stems(uid)
+
+    def _on_stems_enhance_done(self, uid, token, ok, text, err):
+        job = self._stems_enhance.get(uid)
+        if job is None or id(job["cancel"]) != token:
+            return
+        self._stems_enhance.pop(uid, None)
+        with self._route_to_uid(uid):
+            _, m = self._stems_message(uid)
+            live = self._stems_registry().get(uid)
+            stopped = job["cancel"].is_set() or err == "cancelled"
+            if m:
+                c = dict(m.get("card") or {})
+                if c.get("state") == "enhancing":
+                    c.update(state=job["prev"], stage="Done", progress=1.0)
+                if ok and not stopped:
+                    c["enhanced_instruction"] = text
+                    c["enhance_original"] = job["draft"]
+                    c["enhance_error"] = ""
+                    c["enhance_seq"] = int(c.get("enhance_seq") or 0) + 1
+                elif not stopped:
+                    c["enhance_error"] = err or "Could not enhance the instruction"
+                self.msgs.update_uid(uid, card=c)
+            if live is not None and live.get("kind") == "enhancing":
+                self._stems_release(uid)
+            self._persist()
 
     @Slot(str, str)
     def exportStemsMix(self, uid, fmt):
@@ -5773,14 +5876,17 @@ class Backend(QObject):
             _, m = self._stems_message(uid)
             live = self._stems_registry().get(uid)
             if (self._uid_deleted(uid) or not m or live is None or live["cancel"].is_set()
-                    or live["kind"] not in ("ai_mix", "export")
+                    or live["kind"] not in ("ai_mix", "export", "remix")
                     or res.get("_stems_token") != live["token"]):
                 if live is None or live["cancel"].is_set() or (
                         res.get("_stems_token") and res.get("_stems_token") != live["token"]):
                     path = res.get("path") if isinstance(res, dict) else None
                     if path and res.get("_stems_token"):
                         try:
-                            Path(path).unlink(missing_ok=True)
+                            if isinstance(res, dict) and res.get("out_dir") and sm.MIX_DIR_RE.match(Path(res["out_dir"]).name):
+                                shutil.rmtree(res["out_dir"], ignore_errors=True)
+                            else:
+                                Path(path).unlink(missing_ok=True)
                         except OSError:
                             pass
                 return
@@ -5807,29 +5913,48 @@ class Backend(QObject):
                 self.msgs.update_uid(uid, card=c)
 
             path = res.get("path") or ""
-            if path and Path(path).is_file():
+            if path and Path(path).is_file() and res.get("stems"):
+                # Deliver the mix together with its processed stems as a new Stems card.
                 mix_uid = uuid.uuid4().hex[:12]
-                title = Path(path).name
-                mode_label = "AI Mix (DSP)" if res.get("mode") == "ai_mix" else "Exported Mix"
-                summary = (res.get("plan") or {}).get("summary") or ""
-                meta_bits = [mode_label]
+                mode = res.get("mode")
+                n = res.get("mix_index") or 1
+                kind_label = {"ai_mix": "AI Mix", "remix": "Remix"}.get(mode, "Exported mix")
+                plan = res.get("plan") or {}
+                src_name = Path(res.get("source") or c.get("source") or c.get("file") or "track").name
+                bits = [f"{kind_label} {n}", "built from stems" if mode == "remix" else "DSP mixer"]
                 if res.get("lufs") is not None:
-                    meta_bits.append(f"{res['lufs']} LUFS")
+                    bits.append(f"{res['lufs']} LUFS")
                 if res.get("peak_db") is not None:
-                    meta_bits.append(f"Peak {res['peak_db']} dB")
+                    bits.append(f"Peak {res['peak_db']} dB")
+                dur = float(res.get("duration") or 0)
+                bits.append(f"{int(dur // 60)}:{dur % 60:04.1f} · same length as the source")
                 mcard = {
-                    "state": "done",
-                    "title": title,
-                    "prompt": summary,
-                    "path": path,
-                    "url": QUrl.fromLocalFile(path).toString(),
-                    "duration": res.get("duration") or 0,
-                    "modeLabel": "  ·  ".join(meta_bits),
-                    "model": (res.get("plan") or {}).get("model") or "DSP",
-                    "label": "DSP Mixer",
+                    "state": "done", "progress": 1.0, "stage": "Done",
+                    "title": f"{kind_label} {n} · {src_name}",
+                    "file": src_name,
+                    "source": res.get("source") or c.get("source") or "",
+                    "source_frames": int(res.get("frames") or 0),
+                    "out_dir": res.get("out_dir") or "",
+                    "parent_uid": uid,
+                    "result_kind": mode,
+                    "mix_index": n,
+                    "mix_path": path,
+                    "mix_url": QUrl.fromLocalFile(path).toString(),
+                    "mix_label": "  ·  ".join(bits),
+                    "mix_summary": plan.get("summary") or "",
+                    "model": plan.get("model") or "DSP",
+                    "quality": "",
+                    "stems": res.get("stems") or [],
+                    "error": "", "mix_error": "",
+                    "notice": (f"{kind_label} built from the separated stems, delivered with its processed stems. "
+                                if mode == "remix" else
+                                f"{kind_label} delivered with its processed stems. ")
+                               + "Play, mute, solo or adjust each processed stem and mix again.",
                 }
-                self.msgs.append({"msgRole": "assistant", "kind": "music", "uid": mix_uid, "card": mcard,
-                                  "modelName": mode_label, "content": ""})
+                if mode == "remix":
+                    mcard["ai_summary"] = plan.get("summary") or ""
+                self.msgs.append({"msgRole": "assistant", "kind": "stems", "uid": mix_uid, "card": mcard,
+                                  "modelName": f"{kind_label} (stems)", "content": ""})
                 self._bind_uid(mix_uid)
             self._stems_release(uid)
             self._persist()

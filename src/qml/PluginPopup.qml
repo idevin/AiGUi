@@ -38,6 +38,8 @@ QQC2.Popup {
     function openFor(id, text) {
         pluginId = id
         seedText = text || ""
+        if (typeof backend.refreshPluginModels === "function")
+            backend.refreshPluginModels()
         resultText = ""
         busy = false
         open()

@@ -13,13 +13,16 @@ Rectangle {
     property var info: ({})
     property string uid: ""
 
-    readonly property bool busy: ["separating", "starting", "downloading", "queued", "generating", "mixing", "exporting"].indexOf(info.state) >= 0
+    readonly property bool busy: ["separating", "starting", "downloading", "queued", "generating", "mixing", "exporting", "remixing", "enhancing"].indexOf(info.state) >= 0
     readonly property bool hasStems: !!(info.stems && info.stems.length > 0)
     readonly property bool failed: info.state === "error"
     readonly property bool stopped: info.state === "stopped"
     readonly property bool done: (info.state === "done" || info.state === "stopped") && hasStems
     readonly property var stemsList: info.stems || []
     readonly property string playingKey: backend.stemsPlaying || ""
+    readonly property bool isMixResult: !!(info.mix_path)
+    property int enhanceSeqSeen: 0
+    property string enhanceOriginal: ""
 
     property string saveSourcePath: ""
     property string saveDefaultName: "stem.wav"
@@ -248,6 +251,86 @@ Rectangle {
                 selectionColor: Theme.accent
                 selectedTextColor: "#ffffff"
             }
+        }
+
+        // ---- Mix result: full mixed track delivered with its processed stems ----
+        Rectangle {
+            objectName: "stemsMixSection"
+            visible: card.done && card.isMixResult
+            Layout.fillWidth: true
+            implicitHeight: mixRow.implicitHeight + 16
+            radius: 12
+            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+            border.width: 1
+            border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.45)
+            RowLayout {
+                id: mixRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+                StemControl {
+                    objectName: "stemsMixPlayButton"
+                    readonly property bool playingMix: card.playingKey === (card.uid + ":__mix__")
+                    glyph: playingMix ? "stop" : "play"
+                    text: playingMix ? qsTr("Stop mix") : qsTr("Play mix")
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: playingMix ? qsTr("Stop mix") : qsTr("Play mix")
+                    onClicked: backend.playStemsMix(card.uid)
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 1
+                    TextEdit {
+                        objectName: "stemsMixLabel"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: card.info.mix_label || qsTr("Mix")
+                        color: "#fcfcfc"
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                        readOnly: true
+                        selectByMouse: true
+                        padding: 0
+                        textFormat: TextEdit.PlainText
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#ffffff"
+                    }
+                    TextEdit {
+                        objectName: "stemsMixSummary"
+                        visible: text.length > 0
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: card.info.mix_summary || ""
+                        color: "#fcfcfc"
+                        opacity: 0.75
+                        font: Theme.smallFont
+                        wrapMode: Text.Wrap
+                        readOnly: true
+                        selectByMouse: true
+                        padding: 0
+                        textFormat: TextEdit.PlainText
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#ffffff"
+                    }
+                }
+                StemAction {
+                    objectName: "stemsMixOpenButton"
+                    text: qsTr("Open mix")
+                    glyph: "folder"
+                    onClicked: backend.openFile(card.info.mix_path || "")
+                }
+            }
+        }
+
+        TextEdit {
+            objectName: "stemsProcessedHeader"
+            visible: card.done && card.isMixResult
+            text: qsTr("Processed stems")
+            color: "#fcfcfc"
+            opacity: 0.8
+            font: Theme.smallFont
+            readOnly: true
         }
 
         // ---- Per-stem interactive rows ----
@@ -517,6 +600,60 @@ Rectangle {
                 onAccepted: backend.aiMixStems(card.uid, aiMixInput.text)
             }
 
+            AnimeIconButton {
+                id: aiMixEnhanceBtn
+                objectName: "stemsAiMixEnhanceButton"
+                Layout.alignment: Qt.AlignVCenter
+                buttonSize: 29
+                glyphScale: 0.55
+                subtle: true
+                readonly property bool enhancingThis: card.info.state === "enhancing"
+                iconSource: (typeof enhanceIconPath !== "undefined") ? enhanceIconPath : ""
+                text: enhancingThis ? qsTr("Cancel enhancing")
+                      : (card.enhanceOriginal.length > 0 && aiMixInput.text !== card.enhanceOriginal
+                         ? qsTr("Revert") : qsTr("Enhance prompt"))
+                enabled: enhancingThis || (!card.busy && aiMixInput.text.trim().length > 0)
+                opacity: enabled ? 1 : 0.4
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+                onClicked: {
+                    if (enhancingThis) {
+                        backend.cancelStemsMixEnhance(card.uid)
+                    } else if (card.enhanceOriginal.length > 0 && aiMixInput.text !== card.enhanceOriginal) {
+                        aiMixInput.text = card.enhanceOriginal
+                        card.enhanceOriginal = ""
+                    } else {
+                        card.enhanceOriginal = ""
+                        backend.enhanceStemsMix(card.uid, aiMixInput.text)
+                    }
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width - 4
+                    height: width
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.accent
+                    visible: aiMixEnhanceBtn.enhancingThis
+                    opacity: 0.9
+                    RotationAnimator on rotation {
+                        running: aiMixEnhanceBtn.enhancingThis
+                        from: 0
+                        to: 360
+                        duration: 1100
+                        loops: Animation.Infinite
+                    }
+                    Rectangle {
+                        width: 6
+                        height: 4
+                        color: "#1b1b1e"
+                        anchors.top: parent.top
+                        anchors.topMargin: -2
+                        anchors.horizontalCenter: parent.horizontalCenter
+                    }
+                }
+            }
+
             StemAction {
                 objectName: "stemsAiMixButton"
                 text: qsTr("AI Mix")
@@ -525,7 +662,30 @@ Rectangle {
                 onClicked: backend.aiMixStems(card.uid, aiMixInput.text)
             }
         }
+
+        TextEdit {
+            objectName: "stemsEnhanceNote"
+            visible: (card.done || card.info.state === "enhancing") && ((card.info.state === "enhancing") || !!(card.info.enhance_error))
+            Layout.fillWidth: true
+            text: card.info.state === "enhancing" ? qsTr("Enhancing prompt…") : (card.info.enhance_error || "")
+            color: "#fcfcfc"
+            opacity: 0.7
+            font: Theme.smallFont
+            wrapMode: Text.Wrap
+            readOnly: true
+        }
     }
+
+    function applyEnhanced() {
+        const seq = Number(card.info.enhance_seq || 0)
+        if (seq > card.enhanceSeqSeen && card.info.enhanced_instruction) {
+            card.enhanceSeqSeen = seq
+            card.enhanceOriginal = card.info.enhance_original || ""
+            aiMixInput.text = card.info.enhanced_instruction
+        }
+    }
+    onInfoChanged: applyEnhanced()
+    Component.onCompleted: enhanceSeqSeen = Number(info.enhance_seq || 0)
 
     RememberedFileDialog {
         directoryPurpose: "save_audio"

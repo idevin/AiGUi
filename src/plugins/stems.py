@@ -130,9 +130,11 @@ class StemsPlugin(Plugin):
         {
             "key": "mix_model",
             "label": "AI mix model",
-            "type": "text",
+            "type": "choice",
+            "choices_from": "ollama",
             "default": sg.DEFAULT_MIX_MODEL,
-            "help": "Local Ollama model that analyzes the stems and creates the JSON mix plan (default: qwen3.5:9b).",
+            "choices": [{"value": sg.DEFAULT_MIX_MODEL, "label": sg.DEFAULT_MIX_MODEL}],
+            "help": "Local Ollama chat model that analyzes the stems and creates the JSON mix plan, plans remixes from stems and enhances mix instructions. Models marked JSON/tools support structured output and tool calls. Default: qwen3.5:9b.",
         },
         {
             "key": "export_format",
@@ -186,3 +188,12 @@ class StemsPlugin(Plugin):
             "percent": int(snap.get("percent") or 0) if state in ("downloading", "waiting_network") else 0,
             "model": model, "size": sg.fmt_mb(total_size),
         }
+
+    def set(self, key, value):
+        if key == "mix_model":
+            value = str(value or "").strip()
+            if not value:
+                return False
+            self._store[key] = value
+            return True
+        return super().set(key, value)

@@ -149,6 +149,10 @@ class PluginManager:
                 d = dict(f)
                 if f.get("key") == "model" and hasattr(p, "model_choices"):
                     d["choices"] = p.model_choices()
+                if f.get("choices_from") == "ollama":
+                    d["choices"] = ollama_choice_list(getattr(p.host, "_ollama_model_caps", None),
+                                                    getattr(p.host, "_models", []) or [],
+                                                    p.get(f["key"]), f.get("default") or "")
                 d["value"] = p.get(f["key"])
                 fields.append(d)
             rows.append({"id": pid, "name": p.name, "description": p.description, "icon": icon_url(p.icon),
@@ -171,3 +175,30 @@ def discover():
                 found.append(obj)
     order = {"translator": 0, "voice": 1, "image": 2, "video": 3, "music": 4}
     return sorted(found, key=lambda c: (order.get(c.id, 99), c.id))
+
+
+def ollama_choice_list(caps, names, saved, default):
+    """Dropdown choices of installed Ollama chat models (embedding models excluded).
+
+    caps: {name: [capabilities]} from /api/tags when known. Models advertising tools are
+    marked and listed first. A saved model that is missing stays selectable as '(not installed)'.
+    """
+    caps = caps or {}
+    rows = []
+    installed = set()
+    for n in names or []:
+        c = [str(x).lower() for x in (caps.get(n) or [])]
+        if not n or "embed" in n.lower() or "embedding" in c:
+            continue
+        installed.add(n)
+        smart = "tools" in c
+        rows.append((not smart, n != default, n, n + ("  ·  JSON/tools" if smart else "")))
+    rows.sort()
+    out = [{"value": r[2], "label": r[3]} for r in rows]
+    if default and default not in installed and saved != default:
+        out.insert(0, {"value": default, "label": default + " (not installed)"})
+    if saved and saved not in installed and saved != default:
+        out.append({"value": saved, "label": saved + " (not installed)"})
+    if not out and default:
+        out.append({"value": default, "label": default})
+    return out
